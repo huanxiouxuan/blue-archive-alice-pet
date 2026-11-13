@@ -1,0 +1,190 @@
+{
+  "image": "auto",
+  "window": {
+    "width": 230,
+    "height": 332
+  },
+  "scale": 1,
+  "alwaysOnTop": true,
+  "autoStart": true,
+  "hideOnFullscreen": true,
+  "clickThrough": true,
+  "startCorner": "bottom-right",
+  "margin": 40,
+  "doneLines": [
+    {
+      "text": "老师，任务完成啦！",
+      "sound": "assets/sounds/done_ja_01.wav",
+      "volume": 0.5
+    },
+    {
+      "text": "完成了，请验收～",
+      "sound": "assets/sounds/done_ja_02.wav",
+      "volume": 0.5
+    },
+    {
+      "text": "报告，作业已经交上去了！",
+      "sound": "assets/sounds/done_ja_03.wav",
+      "volume": 0.5
+    },
+    {
+      "text": "任务结束，爱丽丝待命。",
+      "sound": "assets/sounds/done_ja_04.wav",
+      "volume": 0.5
+    }
+  ],
+  "soundFile": "assets/sounds/bang.wav",
+  "doneSound": "assets/sounds/bang.wav",
+  "soundVolume": 0.5,
+  "panelHideMs": 8000,
+  "levelUpLines": [
+    "女仆等级上升啦！爱丽丝的状态提升了！"
+  ],
+  "affectionUpLines": [
+    "和爱丽丝的好感等级上升了！爱丽丝……可以多对老师撒撒娇吗？"
+  ],
+  "chat": {
+    "greeting": "老师，随时可以找爱丽丝聊天哦～",
+    "allowScripts": false
+  },
+  "llm": {
+    "enabled": true,
+    "apiKey": "",
+    "baseUrl": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "thinking": false,
+    "maxTokens": 600
+  },
+  "levelUpSound": "assets/sounds/level_up_norm.wav",
+  "affectionUpSound": "assets/sounds/love_up_norm.wav",
+  "lines": [
+    {
+      "text": "爱丽丝，要成为女仆勇者！",
+      "sound": "assets/sounds/wait4.ogg",
+      "volume": 0.5
+    },
+    {
+      "text": "老，老师？！",
+      "sound": "assets/sounds/wait3.ogg",
+      "volume": 0.5
+    },
+    {
+      "text": "老师可以吩咐任何事。因为现在的爱丽丝， 可是老师的女仆！",
+      "sound": "assets/sounds/wait2_norm.wav",
+      "volume": 0.5
+    },
+    {
+      "text": "老师，请把今天的 日常安排告诉我吧！一整天都要躺着无所事事吗……？诶，爱丽丝也要这么做吗？",
+      "sound": "assets/sounds/wait1_norm.wav",
+      "volume": 0.5
+    }
+  ],
+  "apps": [
+    {
+      "key": "notepad",
+      "name": "记事本",
+      "exe": "notepad.exe",
+      "words": [
+        "记事本",
+        "notepad",
+        "笔记"
+      ]
+    },
+    {
+      "key": "calc",
+      "name": "计算器",
+      "exe": "calc.exe",
+      "words": [
+        "计算器",
+        "calc",
+        "算算"
+      ]
+    },
+    {
+      "key": "mspaint",
+      "name": "画图",
+      "exe": "mspaint.exe",
+      "words": [
+        "画图",
+        "涂鸦",
+        "mspaint",
+        "paint"
+      ]
+    },
+    {
+      "key": "taskmgr",
+      "name": "任务管理器",
+      "exe": "taskmgr.exe",
+      "words": [
+        "任务管理器",
+        "taskmgr"
+      ]
+    },
+    {
+      "key": "control",
+      "name": "控制面板",
+      "exe": "control.exe",
+      "words": [
+        "控制面板",
+        "control"
+      ]
+    },
+    {
+      "key": "explorer",
+      "name": "资源管理器",
+      "exe": "explorer.exe",
+      "words": [
+        "资源管理器",
+        "我的电脑",
+        "文件管理器",
+        "explorer"
+      ]
+    },
+    {
+      "key": "cmd",
+      "name": "命令提示符",
+      "exe": "cmd.exe",
+      "words": [
+        "命令行",
+        "cmd",
+        "dos"
+      ]
+    },
+    {
+      "key": "regedit",
+      "name": "注册表编辑器",
+      "exe": "regedit.exe",
+      "words": [
+        "注册表",
+        "regedit"
+      ]
+    },
+    {
+      "key": "msinfo32",
+      "name": "系统信息",
+      "exe": "msinfo32.exe",
+      "words": [
+        "系统信息",
+        "msinfo32",
+        "电脑配置"
+      ]
+    }
+  ],
+  "presets": [],
+  "companion": {
+    "enterWords": [
+      "你好，爱丽丝",
+      "你好爱丽丝",
+      "爱丽丝陪陪我"
+    ],
+    "exitWords": [
+      "再见",
+      "拜拜",
+      "晚安爱丽丝"
+    ],
+    "memoryDir": "桌面宠物记忆"
+  },
+  "search": {
+    "enabled": true
+  }
+}

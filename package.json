@@ -1,0 +1,13 @@
+{
+  "name": "alice-maid-pet",
+  "version": "1.0.0",
+  "description": "蔚蓝档案 · 女仆爱丽丝 桌面宠物",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.2.1"
+  }
+}

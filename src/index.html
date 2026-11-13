@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline';" />
+  <title>桌面宠物</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="stage">
+    <div id="bubble" class="hidden"></div>
+    <img id="pet" alt="pet" draggable="false" />
+    <div id="dock">
+      <div id="chat-handle" title="和爱丽丝聊天">💬 聊一聊</div>
+      <div id="chat" class="hidden">
+        <div id="chat-head">
+          <span id="chat-title">和爱丽丝聊天</span>
+          <button id="chat-close" title="收起">×</button>
+        </div>
+        <div id="chat-log"></div>
+        <div id="chat-row">
+          <input id="chat-input" type="text" maxlength="1000" placeholder="说点什么，回车发送" />
+          <button id="chat-send">发送</button>
+        </div>
+      </div>
+      <div id="panel">
+        <div id="p-main"></div>
+        <div id="p-time"></div>
+      </div>
+    </div>
+  </div>
+  <script src="renderer.js"></script>
+</body>
+</html>

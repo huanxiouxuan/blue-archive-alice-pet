@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 360" width="300" height="360">
+  <title>占位形象</title>
+  <ellipse cx="150" cy="338" rx="62" ry="12" fill="#0f172a" opacity="0.10"/>
+  <path d="M150 96c-42 0-66 30-70 62-3 22 2 44 2 62h136c0-18 5-40 2-62-4-32-28-62-70-62z" fill="#eef2f7" stroke="#94a3b8" stroke-width="2"/>
+  <path d="M118 150h64l-6 46h-52z" fill="#ffffff" stroke="#94a3b8" stroke-width="2"/>
+  <path d="M150 158l10 16-10 16-10-16z" fill="#7fb3e8"/>
+  <path d="M126 132c8 8 40 8 48 0" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="150" cy="86" r="46" fill="#fdf3e7" stroke="#94a3b8" stroke-width="2"/>
+  <path d="M104 82c0-30 20-46 46-46s46 16 46 46c0 10-6 16-10 12-6-8-16-16-36-16s-30 8-36 16c-4 4-10-2-10-12z" fill="#a8b8cc"/>
+  <path d="M112 96c-6 22-4 38 2 44 4-16 6-30 6-44z" fill="#a8b8cc"/>
+  <path d="M188 96c6 22 4 38-2 44-4-16-6-30-6-44z" fill="#a8b8cc"/>
+  <circle cx="134" cy="90" r="5" fill="#3b4a5f"/>
+  <circle cx="166" cy="90" r="5" fill="#3b4a5f"/>
+  <path d="M143 104c4 4 10 4 14 0" fill="none" stroke="#c98a7a" stroke-width="2" stroke-linecap="round"/>
+  <ellipse cx="150" cy="40" rx="26" ry="6" fill="none" stroke="#7fb3e8" stroke-width="3"/>
+  <path d="M124 40c0-14 12-22 26-22s26 8 26 22" fill="none" stroke="#7fb3e8" stroke-width="3"/>
+  <path d="M62 180c-10 14-10 30 0 42M238 180c10 14 10 30 0 42" fill="none" stroke="#eef2f7" stroke-width="16" stroke-linecap="round"/>
+  <path d="M62 180c-10 14-10 30 0 42M238 180c10 14 10 30 0 42" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" opacity="0.5"/>
+  <text x="150" y="228" text-anchor="middle" font-family="Microsoft YaHei, sans-serif" font-size="11" fill="#94a3b8">把爱丽丝的图片放进 assets/</text>
+</svg>

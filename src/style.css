@@ -1,0 +1,314 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 64px; /* 给头顶气泡留位置：气泡再高也不压角色（角色图上边距仅 2px） */
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+#pet {
+  max-width: 96%;
+  object-fit: contain;
+  pointer-events: auto;
+  cursor: grab;
+  transform-origin: 50% 100%;
+  animation: breathe 4s ease-in-out infinite;
+  image-rendering: auto;
+  -webkit-user-drag: none;
+}
+
+#pet.dragging {
+  cursor: grabbing;
+  animation: none;
+}
+
+#pet.bounce {
+  animation: bounce 0.45s ease-out;
+}
+
+#bubble {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: fit-content;
+  max-width: 94%;
+  box-sizing: border-box;
+  padding: 5px 9px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  color: #1f2937;
+  font-family: "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  pointer-events: none;
+}
+
+#bubble.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* 气泡装不下时由 JS 逐级缩字号（fitBubble），不再用固定档位 */
+
+#bubble::after {
+  content: "";
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  margin-left: -6px;
+  width: 10px;
+  height: 10px;
+  background: #ffffff;
+  border-right: 1px solid rgba(0, 0, 0, 0.12);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+  transform: rotate(45deg);
+}
+
+.hidden {
+  display: none;
+}
+
+/* ── 角色下方的停靠区：把手 / 对话框 / 信息栏 ────────────── */
+#dock {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none; /* 子元素各自打开 pointer-events */
+}
+
+/* 悬停把手：平时低调地待在角色脚边，鼠标移上来才展开对话框 */
+#chat-handle {
+  pointer-events: auto;
+  margin-top: 3px;
+  padding: 1px 9px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.5);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  color: #4b5563;
+  font-family: "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 10px;
+  line-height: 1.5;
+  opacity: 0.55;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#chat-handle:hover,
+#chat-handle.active {
+  opacity: 1;
+  background: #ffffff;
+  color: #2563eb;
+}
+
+/* 对话框 */
+#chat {
+  pointer-events: auto;
+  width: calc(100% - 6px);
+  margin-top: 3px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.16);
+  font-family: "Microsoft YaHei", system-ui, sans-serif;
+  overflow: hidden;
+}
+
+#chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 6px 3px 9px;
+  background: #f3f4f6;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  font-size: 11px;
+  font-weight: 600;
+  color: #374151;
+}
+
+#chat-close {
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+#chat-close:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #374151;
+}
+
+#chat-log {
+  height: 132px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#chat-log .msg {
+  max-width: 86%;
+  padding: 4px 8px;
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+#chat-log .msg.pet {
+  align-self: flex-start;
+  background: #f3f4f6;
+  color: #1f2937;
+  border-top-left-radius: 3px;
+}
+
+#chat-log .msg.me {
+  align-self: flex-end;
+  background: #2563eb;
+  color: #ffffff;
+  border-top-right-radius: 3px;
+}
+
+#chat-row {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+#chat-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-family: "Microsoft YaHei", system-ui, sans-serif;
+  color: #111827;
+  background: #ffffff;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+#chat-input:focus {
+  border-color: #2563eb;
+}
+
+#chat-send {
+  border: none;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11px;
+  font-family: "Microsoft YaHei", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+#chat-send:hover {
+  background: #1d4ed8;
+}
+
+/* 宠物下方：等级 / 好感 / 陪伴时间（和对话框一样的悬停显现逻辑） */
+#panel {
+  display: none; /* 不显示时不占布局，免得窗口高度被顶高 */
+  pointer-events: none;
+  width: calc(100% - 10px);
+  margin-top: 3px;
+  box-sizing: border-box;
+  padding: 3px 6px 4px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  font-family: "Microsoft YaHei", system-ui, sans-serif;
+  color: #1f2937;
+  text-align: center;
+}
+
+#panel.show {
+  display: block;
+  pointer-events: auto;
+  animation: panel-in 0.16s ease;
+}
+
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+#p-main {
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+#p-main .lp {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+#p-main .af {
+  color: #db2777;
+  font-weight: 600;
+}
+
+#p-main .gap {
+  display: inline-block;
+  width: 8px;
+}
+
+#p-time {
+  font-size: 10px;
+  line-height: 1.3;
+  color: #6b7280;
+  white-space: nowrap;
+}
+
+@keyframes breathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-3px) scale(1.012); }
+}
+
+@keyframes bounce {
+  0%, 100% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(-12px) scale(1.04, 0.96); }
+  55% { transform: translateY(0) scale(0.96, 1.04); }
+  75% { transform: translateY(-4px) scale(1.01); }
+  100% { transform: translateY(0) scale(1); }
+}

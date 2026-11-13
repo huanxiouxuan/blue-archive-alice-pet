@@ -1,0 +1,38 @@
+# ── 依赖 ──
+node_modules/
+
+# ── 配置文件（里面有 API Key，绝不入库）──
+# 需要自定义就复制 pet.config.example.json 改名成 pet.config.json
+pet.config.json
+
+# ── 运行状态 / 日志 ──
+.pet-chat.json
+.pet-state.json
+.pet-progress.json
+.pet-life.log
+.debug.log
+*.log
+
+# ── 陪伴模式记忆（个人对话，不入库）──
+桌面宠物记忆/
+
+# ── 本机特有，不属于本项目 ──
+# scripts/  是用户自己的脚本，只在本地
+# netlogin/ 是校园网登录，与本机账号强绑定
+scripts/
+netlogin/
+
+# 第三方参考实现（codeloom 是另一个项目，不随本仓库分发）
+codeloom/
+
+# ── 编辑器 / 系统 ──
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── 构建产物 ──
+dist/
+out/
+build/
