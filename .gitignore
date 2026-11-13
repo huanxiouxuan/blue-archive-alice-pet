@@ -36,3 +36,6 @@ desktop.ini
 dist/
 out/
 build/
+
+# 同步脚本的暂存目录（只在同步中途存在，中断时会残留）
+.sync-stage/
