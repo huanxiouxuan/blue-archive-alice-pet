@@ -36,7 +36,10 @@ function Fail([string]$what, [string]$hint) {
     Write-Host ('  [失败] ' + $what) -ForegroundColor Red
     if ($hint) { Write-Host ('         ' + $hint) -ForegroundColor Yellow }
     Write-Host ''
-    if (-not $DryRun) { Read-Host '按回车退出' | Out-Null }
+    # 非交互环境下 Read-Host 会抛异常，别让它盖掉真正的错误信息
+    if (-not $DryRun) {
+        try { Read-Host '按回车退出' | Out-Null } catch { }
+    }
     exit 1
 }
 
@@ -65,16 +68,22 @@ Write-Host '   女仆爱丽丝 · 首次运行' -ForegroundColor Cyan
 Write-Host '   需要先准备运行环境，只有这一次。' -ForegroundColor Gray
 Write-Host '  ════════════════════════════════════════' -ForegroundColor Cyan
 
-# ══════════════════════ 第一步：找可用的 npm ══════════════════════
+# ══════════════════════ 第一步：找 node 与 npm ══════════════════════
 
-function Resolve-Npm {
+function Resolve-Node {
+    $n = Get-Command node -ErrorAction SilentlyContinue
+    $m = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if (-not $m) { $m = Get-Command npm -ErrorAction SilentlyContinue }
+
     # 1. 系统里已装的（大多数开发者属于这种）
-    $c = Get-Command npm.cmd -ErrorAction SilentlyContinue
-    if (-not $c) { $c = Get-Command npm -ErrorAction SilentlyContinue }
-    if ($c) { return @{ cmd = $c.Source; kind = '系统已安装' } }
+    if ($n -and $m) {
+        return @{ node = $n.Source; npm = $m.Source; kind = '系统已安装' }
+    }
 
     # 2. 以前跑本脚本下过的便携版
-    if (Test-Path $npmCmd) { return @{ cmd = $npmCmd; kind = '便携版（之前下载过）' } }
+    if ((Test-Path $nodeExe) -and (Test-Path $npmCmd)) {
+        return @{ node = $nodeExe; npm = $npmCmd; kind = '便携版（之前下载过）' }
+    }
 
     return $null
 }
@@ -138,15 +147,15 @@ function Install-PortableNode {
 
 # ══════════════════════ 主流程 ══════════════════════
 
-$resolved = Resolve-Npm
+$resolved = Resolve-Node
 if ($resolved) {
-    Write-Step ('[1/3] 找到 npm：' + $resolved.kind)
+    Write-Step ('[1/3] 找到 Node.js：' + $resolved.kind)
 } else {
     Write-Step '[1/3] 没找到 Node.js，正在下载便携版（约 30MB，不装进系统）'
     Install-PortableNode
     # 便携版解压出来的 node.exe 和 npm.cmd 在同一个目录
     $env:Path = $nodeDir + ';' + $env:Path
-    $resolved = @{ cmd = $npmCmd; kind = '便携版' }
+    $resolved = @{ node = $nodeExe; npm = $npmCmd; kind = '便携版' }
     Write-Host ('    已就绪：' + $nodeDir) -ForegroundColor DarkGray
 }
 
@@ -163,7 +172,7 @@ Write-Host ''
 
 Push-Location $root
 try {
-    & $resolved.cmd @npmArgs
+    & $resolved.npm @npmArgs
     $code = $LASTEXITCODE
 } catch {
     Pop-Location
@@ -173,6 +182,32 @@ Pop-Location
 
 if ($code -ne 0) {
     Fail ('npm install 返回错误码 ' + $code) '常见原因：网络不稳、公司代理拦截、磁盘空间不足。删掉 node_modules 重试一次'
+}
+
+# ══════════════════════ 补下载 Electron 本体 ══════════════════════
+# ★ 实测：npm install 只装了 13 个 npm 包，electron 自己的 postinstall
+#   （下载 250MB 的 dist）**没有执行**，而且 npm 还返回 0，看起来像成功。
+#   原因可能是 npm 版本策略、代理、或 install script 被静默跳过 —— 不管哪种，
+#   用户看到的就是"装完了但打不开"。所以这里不信 postinstall，装完自己验一次，
+#   缺了就手动跑 electron/install.js 补上。这一步很关键，别删。
+if (-not (Test-Path $exe)) {
+    $installJs = Join-Path $root 'node_modules\electron\install.js'
+    if (Test-Path $installJs) {
+        Write-Host ''
+        Write-Host '    npm 没有自动下载 electron 本体（约 250MB），正在补下载…' -ForegroundColor Yellow
+        Write-Host '    走国内镜像，通常 1-3 分钟。' -ForegroundColor Gray
+        Push-Location (Split-Path -Parent $installJs)
+        try {
+            & $resolved.node $installJs
+        } catch {
+            # 失败不在这里终止，下面的统一检查会给出更明确的提示
+            Write-Host ('    补下载出错：' + $_.Exception.Message) -ForegroundColor Red
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Fail '安装结果里找不到 electron/install.js' '删掉 node_modules 目录后重试；还不行就把错误发给我'
+    }
 }
 
 # ══════════════════════ 第三步：确认并启动 ══════════════════════

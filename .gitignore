@@ -1,6 +1,9 @@
 # ── 依赖 ──
 node_modules/
 
+# 首次运行时自动下载的便携版 Node（约 30MB，删掉即可卸载干净）
+.runtime/
+
 # ── 配置文件（里面有 API Key，绝不入库）──
 # 需要自定义就复制 pet.config.example.json 改名成 pet.config.json
 pet.config.json
