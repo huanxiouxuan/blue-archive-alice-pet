@@ -128,14 +128,34 @@ function Install-PortableNode {
     Write-Host '    正在解压…' -NoNewline
     $tmp = Join-Path $runtime '_unzip'
     if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+
+    # ★ 不用 Expand-Archive：PS 5.1 上它解这个包会抛 IndexOutOfRangeException
+    #   （实测，错误还被算到后面的 Write-Host 上，极难查）。直接调 .NET 的
+    #   ZipFile，同一个包没问题，且异常信息干净。
     try {
-        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
+    } catch {
+        Write-Host ' 失败' -ForegroundColor Red
+        $m = '未知错误'
+        if ($_.Exception -and $_.Exception.Message) { $m = [string]$_.Exception.Message }
+        Fail ('解压失败：' + $m) '可能是磁盘空间不足，或下载的包不完整。删掉 .runtime 目录后重试'
+    }
+
+    try {
         if (Test-Path $nodeDir) { Remove-Item $nodeDir -Recurse -Force }
         New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
+        # zip 内部有一层 node-vXX-win-x64\，把里面的内容提上来
         $inner = Join-Path $tmp $name
+        if (-not (Test-Path $inner)) {
+            $inner = $tmp   # 有的包没有外层目录，直接就是文件
+        }
         Get-ChildItem -Path $inner | Move-Item -Destination $nodeDir -Force
     } catch {
-        Fail ('解压失败：' + $_.Exception.Message) '可能是磁盘空间不足或压缩包损坏，重试一次'
+        Write-Host ' 失败' -ForegroundColor Red
+        $m = '未知错误'
+        if ($_.Exception -and $_.Exception.Message) { $m = [string]$_.Exception.Message }
+        Fail ('整理解压结果失败：' + $m) '删掉 .runtime 目录后重试'
     } finally {
         if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path $zip) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
