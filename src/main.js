@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, screen, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const os = require('os');
 const http = require('http');
 const agent = require('./agent');
@@ -1228,6 +1228,14 @@ function settingsMenuTemplate(cfg) {
       }
     },
     { type: 'separator' },
+    {
+      label: '权限',
+      submenu: [
+        { label: '进入管理员模式', click: () => switchPrivilegeFromMenu('admin') },
+        { label: '退出管理员模式', click: () => switchPrivilegeFromMenu('normal') }
+      ]
+    },
+    { type: 'separator' },
     { label: '打开配置文件', click: () => shell.openPath(CONFIG_PATH) }
   ];
 }
@@ -1265,17 +1273,21 @@ function openSettingsWindow() {
     return;
   }
   const w = 430;
-  // 高度写死（resizable:false），内容一变就得跟着改，否则底部保存按钮会被裁掉。
-  // 646 → 676 是加了"允许联网搜索"那一行。
-  const h = 676;
+  // 高度是**算出来的**，不是写死的：窗口 resizable:false，一旦内容比窗口高，
+  // 底部的「保存」就会被裁掉（之前加「账户额度」时踩过一次）。
+  // 现在给 720 的上限，同时在页面里让 body 可滚动、footer 钉底 —— 两头都兜住。
+  const DESIRED_H = 780;
   // 跟着宠物所在的那块屏弹出，并且居中在它附近，别跑到另一块屏去
   let x;
   let y;
+  let h = DESIRED_H;
   try {
     const anchor = win && !win.isDestroyed() ? win.getBounds() : null;
     const area = anchor
       ? screen.getDisplayNearestPoint({ x: anchor.x, y: anchor.y }).workArea
       : screen.getPrimaryDisplay().workArea;
+    // 小屏（1366×768 之类）上别超出工作区，否则标题栏会被顶到屏幕外
+    h = Math.min(DESIRED_H, Math.max(480, area.height - 48));
     x = Math.round(area.x + (area.width - w) / 2);
     y = Math.round(area.y + (area.height - h) / 2);
   } catch (e) {
@@ -1842,6 +1854,116 @@ ipcMain.handle('llm:balance', async (e, input) => {
   } catch (err) {
     return { ok: false, providerName: '', items: [], error: String((err && err.message) || err) };
   }
+});
+
+/* ── 权限模式：管理员 / 普通 ──────────────────────────
+   宠物本身不需要管理员权限。只有"替老师去点一个要求提权的程序"才需要：
+   Windows 的 UIPI 会把普通进程发往管理员窗口的鼠标消息**静默丢掉**，
+   于是出现"说打开了、也点了，但毫无反应"。
+   所以这里提供两种模式，切换方式只能是"杀掉自己、用另一个权限重新启动" ——
+   进程的令牌在创建时就定死了，没法中途改。
+   ──────────────────────────────────────────────────── */
+
+let elevationCache = null;
+
+/** 当前进程是不是管理员。检测要走一次 PowerShell（约 200ms），结果在进程内不会变，所以只算一次。 */
+function elevation() {
+  if (elevationCache) return elevationCache;
+  try {
+    const r = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "[bool](([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+      ],
+      { windowsHide: true, timeout: 8000, encoding: 'utf8' }
+    );
+    const out = String((r && r.stdout) || '').trim().toLowerCase();
+    if (out === 'true' || out === 'false') {
+      elevationCache = { admin: out === 'true', known: true };
+    } else {
+      // 拿不到结果就别缓存：下次打开设置窗口再试一次，别把"不知道"当成"普通权限"
+      return { admin: false, known: false };
+    }
+  } catch (e) {
+    dbg('PRIV-DETECT-ERR', String((e && e.message) || e));
+    return { admin: false, known: false };
+  }
+  return elevationCache;
+}
+
+/**
+ * 换个权限重新启动宠物。
+ * @param {'admin'|'normal'} mode
+ */
+function relaunchWithPrivilege(mode) {
+  const script = path.join(ROOT, 'tools', 'start-pet.ps1');
+  if (!fs.existsSync(script)) {
+    return { ok: false, error: '找不到 tools/start-pet.ps1，没法自动重启。请先退出，再双击 Start-Pet.bat。' };
+  }
+
+  const now = elevation();
+  if (!now.known) {
+    // 判断不出来时不要假装切换：宁可让老师手动来一次，也别把权限搞成猜的
+    return { ok: false, error: '读不到当前权限（PowerShell 没返回结果），没法安全切换。' };
+  }
+  if (mode === 'admin' && now.admin) return { ok: false, error: '现在已经是管理员模式了。' };
+  if (mode === 'normal' && !now.admin) return { ok: false, error: '现在本来就是普通权限。' };
+
+  /* ★ 这一步会让 start-pet.ps1 用 -Force 把**当前进程自己**杀掉，
+     所以必须先把结果送回界面，再延迟动手 —— 否则界面只会看到"调用失败"。
+     400ms 足够 IPC 往返 + 渲染层把提示画出来。 */
+  setTimeout(() => {
+    try {
+      if (mode === 'normal') {
+        /* 降权没法直接做：管理员进程启动的任何子进程都还是管理员（令牌会继承）。
+           只能借 explorer.exe —— 它是登录时以普通权限跑起来的 shell，
+           由它来拉起脚本，脚本再拉起宠物，权限就是普通的。
+           这不是"技巧"，是 Windows 上唯一不动注册表/计划任务的降权办法。 */
+        const bat = path.join(ROOT, 'tools', 'start-normal.bat');
+        if (!fs.existsSync(bat)) {
+          dbg('PRIV-SWITCH-ERR', 'start-normal.bat 不存在');
+          return;
+        }
+        spawn('explorer.exe', [bat], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        // 提权：start-pet.ps1 内部用 Start-Process -Verb RunAs，会弹一次 UAC
+        spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Force'], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        }).unref();
+      }
+      dbg('PRIV-SWITCH', mode);
+    } catch (err) {
+      dbg('PRIV-SWITCH-ERR', String((err && err.message) || err));
+    }
+  }, 400);
+
+  return { ok: true, mode };
+}
+
+/** 菜单里的入口：失败（比如已经是管理员了）就用对话框说一句，不要静默什么都不发生 */
+function switchPrivilegeFromMenu(mode) {
+  const r = relaunchWithPrivilege(mode);
+  if (!r.ok) {
+    dialog
+      .showMessageBox({
+        type: 'info',
+        title: '权限模式',
+        message: r.error || '切换失败',
+        buttons: ['知道了']
+      })
+      .catch(() => {});
+  }
+}
+
+ipcMain.handle('pet:privilege', () => Object.assign({ ok: true }, elevation()));ipcMain.handle('pet:privilege-switch', (e, mode) => {
+  const m = mode === 'admin' ? 'admin' : mode === 'normal' ? 'normal' : '';
+  if (!m) return { ok: false, error: '未知的权限模式：' + String(mode) };
+  return relaunchWithPrivilege(m);
 });
 
 ipcMain.on('settings:close', () => {

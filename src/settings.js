@@ -168,6 +168,103 @@ async function loadBalance() {
   }
 }
 
+/* ── 权限模式 ──────────────────────────────────────────
+ * 进程的令牌在创建时就定死了，改不了，所以"切换权限"只能是
+ * 「杀掉自己，用另一个权限重新启动」。主进程那边负责真正的重启，
+ * 这里只负责把当前状态说清楚、并在动手前给出明确的预期。
+ * ─────────────────────────────────────────────────────── */
+
+let permBusy = false;
+
+function renderPerm(st) {
+  const badge = $('permBadge');
+  const sub = $('permSub');
+  const on = $('btnAdminOn');
+  const off = $('btnAdminOff');
+
+  const known = !!(st && st.known);
+  const admin = !!(st && st.admin);
+
+  badge.className = 'perm-badge';
+  sub.className = 'perm-sub';
+
+  if (!known) {
+    badge.className = 'perm-badge unknown';
+    badge.textContent = '判断不了';
+    // 判断不出来时不禁用任何一边：让老师自己决定，总比两个按钮全灰好
+    on.disabled = false;
+    off.disabled = false;
+    sub.className = 'perm-sub warn';
+    sub.textContent = '读不到当前权限（PowerShell 没返回结果）。可以试着切换，失败会有提示。';
+    return;
+  }
+
+  badge.textContent = admin ? '当前：管理员' : '当前：普通权限';
+  if (admin) badge.classList.add('admin');
+  on.disabled = admin;
+  off.disabled = !admin;
+  sub.textContent = admin
+    ? '管理员模式下，爱丽丝替你点击需要提权的程序才有反应。日常聊天用不到，权限越高风险越大。'
+    : '只有要操作「必须以管理员运行」的程序时才需要管理员模式；普通权限下点击那些窗口会没反应。';
+}
+
+async function switchPerm(mode) {
+  if (permBusy) return;
+  permBusy = true;
+
+  const btn = mode === 'admin' ? $('btnAdminOn') : $('btnAdminOff');
+  const sub = $('permSub');
+  const old = sub.textContent;
+
+  $('btnAdminOn').disabled = true;
+  $('btnAdminOff').disabled = true;
+  sub.className = 'perm-sub busy';
+  sub.textContent = mode === 'admin'
+    ? '正在申请管理员权限…会弹 UAC，点「是」；点了「取消」会退回普通权限启动。'
+    : '正在以普通权限重新启动…';
+
+  let r;
+  try {
+    r = await api.switchPrivilege(mode);
+  } catch (e) {
+    r = { ok: false, error: String((e && e.message) || e) };
+  }
+
+  if (r && r.ok) {
+    sub.textContent = '已提交，正在重启…';
+    /* 正常情况下几秒内整个窗口就随宠物一起消失了。
+       但如果 8 秒后这个窗口还活着，说明重启没成（比如 explorer 那一步被拦了）——
+       那就把按钮还回去，别让老师对着两个灰按钮发呆。 */
+    setTimeout(() => {
+      permBusy = false;
+      api.privilege()
+        .then((s) => {
+          renderPerm(s);
+          $('permSub').className = 'perm-sub warn';
+          $('permSub').textContent = '看起来没有重启成功。可以右键宠物「退出」，再重新打开。';
+        })
+        .catch(() => {
+          $('btnAdminOn').disabled = false;
+          $('btnAdminOff').disabled = false;
+        });
+    }, 8000);
+    return;
+  }
+
+  permBusy = false;
+  sub.className = 'perm-sub warn';
+  sub.textContent = (r && r.error) || '切换失败。';
+  btn.disabled = false;
+  // 失败时按当前状态把两个按钮重新摆正（这时候权限没变）
+  setTimeout(() => {
+    api.privilege().then(renderPerm).catch(() => {
+      $('btnAdminOn').disabled = false;
+      $('btnAdminOff').disabled = false;
+      sub.textContent = old;
+    });
+  }, 1200);
+}
+
 function bind() {
   if (!api) {
     setStatus('设置窗口的桥没接上（preload 未加载）', 'err');
@@ -177,6 +274,9 @@ function bind() {
   $('btnClose').addEventListener('click', () => api.close());
 
   $('btnBalance').addEventListener('click', () => loadBalance());
+
+  $('btnAdminOn').addEventListener('click', () => switchPerm('admin'));
+  $('btnAdminOff').addEventListener('click', () => switchPerm('normal'));
 
   // 换了端点，之前查到的余额就不作数了（不同平台的钱不是一回事）
   $('baseUrl').addEventListener('change', () => {
@@ -235,6 +335,10 @@ function bind() {
       if (cfg && cfg.apiKey) loadBalance();
     })
     .catch((e) => setStatus('读不到配置：' + e.message, 'err'));
+
+  api.privilege()
+    .then(renderPerm)
+    .catch(() => renderPerm({ known: false }));
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);

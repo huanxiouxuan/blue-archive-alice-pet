@@ -10,7 +10,7 @@
 # 这里【不会】自动杀掉旧实例 —— 上一版那样做会在弹 UAC 之前就把宠物杀掉，
 # 一旦你取消 UAC，桌面上就什么都不剩了。要强杀请加 -Force。
 
-param([switch]$DryRun, [switch]$Force)
+param([switch]$DryRun, [switch]$Force, [switch]$NoAdmin)
 
 $root = Split-Path -Parent $PSScriptRoot
 $exe  = Join-Path $root 'node_modules\electron\dist\electron.exe'
@@ -27,7 +27,10 @@ $old = @(Get-CimInstance Win32_Process -Filter "Name='electron.exe'" -ErrorActio
 
 $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 $isAdmin = $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-$verb = if ($isAdmin) { 'Open' } else { 'RunAs' }
+# -NoAdmin 是「退出管理员模式」用的：普通权限启动，不申请 UAC。
+# 注意它只能由**本来就是普通权限**的进程调用（我们借 explorer.exe 做到），
+# 否则子进程会继承管理员令牌，加不加 -Verb 都一样是管理员。
+$verb = if ($NoAdmin) { $null } elseif ($isAdmin) { 'Open' } else { 'RunAs' }
 $oldIds = if ($old.Count) { ($old.ProcessId -join ', ') } else { '没有' }
 $oldHow = if ($Force) { '会先关掉' } else { '需你手动退出，或用 -Force' }
 $oldDesc = if ($old.Count) { $oldIds + '（' + $oldHow + '）' } else { '没有' }
@@ -37,7 +40,7 @@ if ($DryRun) {
     Write-Host ("electron : " + $exe)
     Write-Host ("当前权限 : " + $(if ($isAdmin) { '已是管理员' } else { '普通权限（启动时会弹一次 UAC）' }))
     Write-Host ("旧实例   : " + $oldDesc)
-    Write-Host ("启动方式 : -Verb " + $verb)
+    Write-Host ("启动方式 : " + $(if ($verb) { '-Verb ' + $verb } else { '不加 -Verb（继承调用者权限）' }))
     exit 0
 }
 
@@ -62,7 +65,10 @@ if ($old.Count -gt 0) {
     Start-Sleep -Milliseconds 900
 }
 
-if ($isAdmin) { Write-Host '以管理员权限启动爱丽丝…' }
+if ($NoAdmin) {
+    Write-Host '以普通权限启动爱丽丝（不申请管理员权限）…' -ForegroundColor Green
+}
+elseif ($isAdmin) { Write-Host '以管理员权限启动爱丽丝…' }
 else {
     Write-Host '需要管理员权限，正在申请 UAC（就这一次，之后不再问）…' -ForegroundColor Yellow
     Write-Host '如果弹窗里鼠标点「是」没反应，用键盘：Alt+Y（是）或 Tab 选中按钮再按回车。' -ForegroundColor Cyan

@@ -25,7 +25,16 @@
   }
   .x:hover { background: rgba(0,0,0,0.06); color: #1f2328; }
 
-  .body { padding: 16px 18px 0; height: calc(100% - 38px); display: flex; flex-direction: column; }
+  /* 窗口是 resizable:false、尺寸写死，内容一多就会顶掉底部的「保存」。
+     所以让 body 自己滚，footer 用 sticky 钉在底部：以后再加区块也不会把按钮挤没。 */
+  .body {
+    padding: 14px 18px 0; height: calc(100% - 38px);
+    display: flex; flex-direction: column; overflow-y: auto;
+  }
+  .body::-webkit-scrollbar { width: 8px; }
+  .body::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.16); border-radius: 8px; }
+  .body::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,0.26); }
+  .body::-webkit-scrollbar-track { background: transparent; }
 
   .switch-row {
     display: flex; align-items: center; justify-content: space-between;
@@ -92,7 +101,31 @@
   .balance-sub.err { color: #c0392b; }
   .balance-sub.warn { color: #b26a00; }
 
-  .footer { margin-top: auto; padding: 12px 0 14px; border-top: 1px solid rgba(0,0,0,0.07); }
+  /* 权限卡片：两个按钮里永远只有一个可点（当前模式那个是灰的） */
+  .perm {
+    padding: 10px 12px 11px; border-radius: 10px; background: #f6f8fb; margin-bottom: 14px;
+    border: 1px solid rgba(0,0,0,0.04);
+  }
+  .perm-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .perm-title { font-size: 12px; color: #4b5563; }
+  .perm-badge {
+    font-size: 10.5px; padding: 1px 7px; border-radius: 20px;
+    background: #e5e7eb; color: #4b5563; line-height: 1.6;
+  }
+  .perm-badge.admin { background: #dbeafe; color: #1d4ed8; }
+  .perm-badge.unknown { background: #fef3c7; color: #92400e; }
+  .perm-actions { display: flex; gap: 8px; }
+  .perm-actions .ghost { flex: 1; height: 30px; font-size: 12px; }
+  .perm-actions .ghost:disabled { color: #9aa3af; background: #f3f4f6; cursor: default; border-color: rgba(0,0,0,0.08); }
+  .perm-sub { font-size: 11px; color: #6b7280; margin-top: 7px; line-height: 1.55; }
+  .perm-sub.warn { color: #b26a00; }
+  .perm-sub.busy { color: #3b6fd4; }
+
+  .footer {
+    position: sticky; bottom: 0; z-index: 2;
+    margin-top: auto; padding: 12px 0 14px;
+    background: #fff; border-top: 1px solid rgba(0,0,0,0.07);
+  }
   .status { font-size: 11.5px; min-height: 16px; margin-bottom: 9px; color: #6b7280; line-height: 1.5; word-break: break-all; }
   .status.ok { color: #157347; }
   .status.err { color: #c0392b; }
@@ -169,6 +202,18 @@
       </div>
       <div class="balance-main dim" id="balanceMain">还没查</div>
       <div class="balance-sub" id="balanceSub">填好 Key 后点「刷新」，能查 DeepSeek / Kimi / 硅基流动。</div>
+    </div>
+
+    <div class="perm">
+      <div class="perm-top">
+        <span class="perm-title">权限模式</span>
+        <span class="perm-badge" id="permBadge">查看中…</span>
+      </div>
+      <div class="perm-actions">
+        <button class="ghost" id="btnAdminOn" type="button">进入管理员模式</button>
+        <button class="ghost" id="btnAdminOff" type="button">退出管理员模式</button>
+      </div>
+      <div class="perm-sub" id="permSub">切换会重启爱丽丝（这个设置窗口也会一起关掉）。</div>
     </div>
 
     <div class="footer">

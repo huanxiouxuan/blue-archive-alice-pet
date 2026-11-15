@@ -1,4 +1,4 @@
-/* AI 设置窗口的桥 —— 只暴露这一屏需要的四个动作，不给它碰别的东西 */
+/* AI 设置窗口的桥 —— 只暴露这一屏需要的那几个动作，不给它碰别的东西 */
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('llmAPI', {
@@ -7,5 +7,8 @@ contextBridge.exposeInMainWorld('llmAPI', {
   test: (cfg) => ipcRenderer.invoke('llm:test', cfg),
   // 余额查询用表单当前值，允许「先查再存」
   balance: (cfg) => ipcRenderer.invoke('llm:balance', cfg),
+  // 权限模式：读当前状态 / 换权限重启（restart 会让本窗口随宠物一起关闭）
+  privilege: () => ipcRenderer.invoke('pet:privilege'),
+  switchPrivilege: (mode) => ipcRenderer.invoke('pet:privilege-switch', mode),
   close: () => ipcRenderer.send('settings:close')
 });
