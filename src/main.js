@@ -106,13 +106,10 @@ function lifeLog(tag, msg) {
    ★ 别加"记住选择 / 下次别再问"这类开关，每次都问一次才是设计前提。
    ──────────────────────────────────────────────── */
 
-// 聊天里的"办事"能力（打开应用 / 开网页 / 控制宠物 / 叫校园网脚本 / 跑脚本）
-// 注意：校园网登录是外部脚本（脚本/netlogin/），这里只传一个"叫它"的函数，宠物不依赖它
 const capabilities = createCapabilities({
   ROOT,
   getWin: () => win,
   shell,
-  runNetLogin: (args) => runNetLogin(args),
   loadConfig,
   resetPosition: () => resetPosition(),
   dbg
@@ -882,31 +879,8 @@ function configForRenderer(cfg) {
   };
 }
 
-/* ── 校园网登录：外部脚本，不驻留本进程 ────────────────
-   登录逻辑全在 脚本/netlogin/ 里（lib.js 引擎 + run.js 入口 + 自己的配置/日志）。
-   宠物只做两件事：① 需要时把脚本叫起来 ② 脚本登录成功后通过 /say 回调，
-   让爱丽丝播报一句。删掉整个 脚本/netlogin 文件夹，宠物依然完整可用。
-   ──────────────────────────────────────────────────── */
 
-function runNetLogin(extraArgs) {
-  const exe = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
-  const script = path.join(ROOT, '脚本', 'netlogin', 'run.js');
-  if (!fs.existsSync(script)) return { ok: false, reason: '脚本/netlogin/run.js 不在了' };
-  if (!fs.existsSync(exe)) return { ok: false, reason: '找不到 electron 可执行文件' };
-  try {
-    const args = [script].concat(Array.isArray(extraArgs) ? extraArgs : []);
-    const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: true });
-    child.on('error', (e) => dbg('NETSCRIPT-ERR', String(e && e.message)));
-    child.unref();
-    dbg('NETSCRIPT-RUN', args.join(' '));
-    return { ok: true, started: true };
-  } catch (e) {
-    dbg('NETSCRIPT-FAIL', String((e && e.message) || e));
-    return { ok: false, reason: String((e && e.message) || e) };
-  }
-}
-
-// 通用联网探测：只回答"现在能不能上网"，不含任何校园网逻辑
+// 通用联网探测：只回答"现在能不能上网"
 function probeOnline(timeoutMs) {
   return new Promise((resolve) => {
     let done = false;
@@ -2021,7 +1995,7 @@ ipcMain.on('pet:quit', () => app.quit());
 
 ipcMain.on('pet:reset-position', () => resetPosition());
 
-  // 聊天对话框：先看是不是清单里的脚本触发词（如"连接校园网"），不是再交给 agent
+  // 聊天对话框：先看是不是清单里的脚本触发词（如"跑一下示例脚本"），不是再交给 agent
   ipcMain.handle('chat:send', async (e, text) => {
     const t = String(text == null ? '' : text).slice(0, 2000);
 
@@ -2506,8 +2480,6 @@ if (!gotLock) {
     createTray();
     startNotifyServer();
     if (cfg.hideOnFullscreen) startFullscreenWatch();
-    // 校园网登录不在宠物里跑：它由系统启动项（脚本/netlogin/自动登录.vbs 或注册表
-    // AliceNetLogin 指向的 run.js）独立触发
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });

@@ -55,18 +55,16 @@ copy pet.config.example.json pet.config.json
 | `open_app` | 打开白名单里的程序 |
 | `open_url` | 打开网址 |
 | `pet_control` | 控制宠物自身（说话、移动、隐藏） |
-| `run_script` | 跑 `scripts/` 里的脚本（默认关闭，见下一节） |
 | `web_search` | 联网搜索，问了再答 |
 | `calculator` | 安全计算器（手写解析器，不用 eval） |
 | `get_pet_state` | 读自己的等级、好感、陪伴天数 |
 | `list_processes` / `close_app` | 列进程 / 关程序（**关之前一定先在聊天里问一句**，你回「关闭」才动手） |
-| `network` | 校园网登录（本项目未附带该模块，调用会提示未接入） |
 
 **钱是自己说了算的**：设置面板里有当日 token 与花费统计，本地能答的问题一律不走模型。
 
 ### 陪伴模式为什么把工具锁死
 
-不是「给了工具再拒绝」，是执行层直接拦住 —— 进入陪伴模式后 `run_script` / `open_app` / `close_app` 根本不在说明书里。想让她干活，先退出陪伴模式。
+不是「给了工具再拒绝」，是执行层直接拦住 —— 进入陪伴模式后 `open_app` / `close_app` 根本不在说明书里。想让她干活，先退出陪伴模式。
 
 ## 二、快捷运行脚本
 
@@ -92,7 +90,7 @@ copy pet.config.example.json pet.config.json
 - `kind` 支持 `node` / `electron` / `py` / `bat` / `ps1`
 - `background: true` 表示后台跑、不等输出（适合启动器）；`false` 会把输出回显到聊天框（最多 400 字）
 - 命中触发词**不走模型**，零 token
-- 想让她自己决定跑哪个脚本（比如「帮我把下载目录整理一下」），把 `pet.config.json` 里的 `chat.allowScripts` 改成 `true`，`run_script` 工具就会交给模型判断
+- 这份发布版**没有把「跑脚本」开放给模型**：模型看不到任何跑脚本的工具，只有上面这种「触发词命中」的确定性路径。想让它自己判断该跑哪个，把开发版里的 `run_script` 工具接回来即可
 
 **安全边界**（改代码前先读 `src/scripts.js`）：
 
@@ -130,7 +128,7 @@ copy pet.config.example.json pet.config.json
 | `llm` | API Key、Base URL、模型名 |
 | `search` | 是否允许联网搜索 |
 | `companion` | 陪伴模式的进入 / 退出词、记忆目录 |
-| `chat.allowScripts` / `allowClose` | 是否把跑脚本 / 关程序的工具交给模型 |
+| `chat.allowScripts` / `allowClose` | 本地「运行脚本 xxx.js」/ 关程序 这两条路要不要打开 |
 
 `apps` 里加一个自己的程序：
 

@@ -55,7 +55,7 @@ const REGISTRY = new Map();
  *   比让模型调了再报错体验好得多（也省 token）。
  *
  *   scope 决定它在「受限模式」（ctx.toolScope === 'safe'，即陪伴模式）里能不能用：
- *     'system'（**默认**）— 会碰系统的东西：开程序、跑脚本、连校园网、读宠物状态
+ *     'system'（**默认**）— 会碰系统的东西：开程序、跑脚本、读宠物状态
  *     'safe'            — 只读外部信息、无副作用：联网搜索
  *   ★ 默认必须是 'system'。这样以后新加一个危险工具、忘了标 scope，
  *     它在陪伴模式里自动出不来（安全的那一侧默认）。
@@ -464,53 +464,7 @@ registerTool({
   }
 });
 
-registerTool({
-  name: 'network',
-  description:
-    '查询或操作校园网。用户问"校园网连上了吗/网怎么样"用 status；' +
-    '用户明确说"登录校园网/重连一下网络"才用 login，不要替他做决定。',
-  parameters: {
-    type: 'object',
-    properties: {
-      action: { type: 'string', enum: ['status', 'login'], description: 'status=查在线状态；login=拉起登录脚本' }
-    },
-    required: ['action']
-  },
-  handler: async (args, ctx) => {
-    if (args.action === 'status') {
-      if (typeof ctx.getNetOnline !== 'function') throw new Error('查不到网络状态');
-      const online = await ctx.getNetOnline();
-      return online ? '校园网在线' : '校园网当前离线';
-    }
-    const r = await needAction(ctx)({ type: 'net', cmd: 'login' });
-    if (!r || r.ok === false) throw new Error((r && r.reason) || '登录脚本没跑起来');
-    return '登录脚本已经拉起，稍等一会儿看结果';
-  }
-});
 
-registerTool({
-  name: 'run_script',
-  description:
-    '运行 scripts/ 目录里预先放好的脚本。只在用户明确说"运行脚本 xxx"时使用，' +
-    '脚本名必须带扩展名（.js/.bat/.cmd/.ps1）。用户没指定名字就不要猜。',
-  parameters: {
-    type: 'object',
-    properties: { file: { type: 'string', description: '脚本文件名，例如 build.js' } },
-    required: ['file']
-  },
-  // ★ 配置里没开脚本功能时，这个工具根本不进说明书 ——
-  //   模型不会去调一个它看不见的工具，比"调了再报没权限"体验好
-  enabled: (ctx) => {
-    const cfg = (ctx && ctx.config) || {};
-    return !!(cfg.chat && cfg.chat.allowScripts === true);
-  },
-  handler: async (args, ctx) => {
-    const r = await needAction(ctx)({ type: 'script', file: args.file });
-    if (!r || r.ok === false) throw new Error((r && r.reason) || '脚本没跑起来');
-    const out = String(r.out || '').trim();
-    return out ? `脚本执行成功，输出：\n${out}` : '脚本执行成功，没有输出';
-  }
-});
 
 registerTool({
   name: 'calculator',

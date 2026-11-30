@@ -1,6 +1,6 @@
 /* 本地能力层：聊天里说的"办事"都在这里执行（白名单制，不做危险操作）
  *
- * 由主进程注入依赖（窗口、shell、校园网脚本入口等），本身不直接 require electron，
+ * 由主进程注入依赖（窗口、shell、脚本入口等），本身不直接 require electron，
  * 方便用假依赖单测。之后接 agent 时，agent 下发的动作也走同一个 run()。
  */
 const path = require('path');
@@ -111,7 +111,6 @@ function createCapabilities(deps) {
     ROOT,
     getWin,
     shell,
-    runNetLogin,
     loadConfig,
     resetPosition,
     dbg
@@ -269,18 +268,6 @@ function createCapabilities(deps) {
       return { ok: false, reason: '未知的宠物指令' };
     }
 
-    /* 校园网：登录逻辑是独立脚本（脚本/netlogin/），这里只负责把它叫起来 */
-    if (action.type === 'net') {
-      if (action.cmd === 'login') {
-        if (!runNetLogin) return { ok: false, reason: '没有接入校园网登录脚本' };
-        try {
-          return runNetLogin();
-        } catch (err) {
-          return { ok: false, reason: String((err && err.message) || err) };
-        }
-      }
-      return { ok: false, reason: '未知的网络指令' };
-    }
 
     /* 跑脚本：只认 scripts/ 目录、白名单扩展名、默认关闭、30 秒超时 */
     if (action.type === 'script') {

@@ -154,10 +154,6 @@ function parseIntent(text, apps, closeTargets) {
   }
   if (/(回到|复位|挪到)?右下角|复位/.test(t)) return { action: { type: 'pet', cmd: 'reset' } };
 
-  // 3) 校园网登录（动词才算命令，名词只是问状态）
-  if (/(登录|连一下|连接|重连|重新登)/.test(t) && /(校园网|网络|上网)/.test(t)) {
-    return { action: { type: 'net', cmd: 'login' } };
-  }
 
   // 4) 打开应用
   const app = matchApp(lower, apps);
@@ -230,12 +226,12 @@ const QUERIES = [
   },
   {
     local: true,
-    test: /(校园网|联网|上网|网络|掉线|断网)/,
+    test: /(联网|上网|网络|掉线|断网)/,
     reply: async (ctx) => {
-      if (!ctx.getNetOnline) return '校园网的事爱丽丝现在管不到。';
+      if (!ctx.getNetOnline) return '网络的事爱丽丝现在管不到。';
       try {
         const online = await ctx.getNetOnline();
-        return online ? '校园网是在线的，老师放心用。' : '校园网当前离线。说"登录校园网"爱丽丝就帮老师连上。';
+        return online ? '网络是通的，老师放心用。' : '现在连不上网，老师检查一下网络吧。';
       } catch (e) {
         return '爱丽丝查不到网络状态。';
       }
@@ -249,7 +245,7 @@ const QUERIES = [
   {
     local: false,
     test: /(你是谁|名字|介绍.*自己|爱丽丝是谁)/,
-    reply: () => '我是爱丽丝，老师的桌面女仆。会播报任务、看管校园网、陪老师聊天，还能帮老师打开应用、跑脚本。'
+    reply: () => '我是爱丽丝，老师的桌面女仆。会播报任务、陪老师聊天，还能帮老师打开应用、跑脚本。'
   },
   {
     local: false,
@@ -269,9 +265,7 @@ const QUERIES = [
       '· 打开应用：记事本、计算器、画图、任务管理器、控制面板、系统信息……\n' +
       '· 搜东西 / 开网页：说"搜索 量子力学"或"打开 baidu.com"\n' +
       '· 关程序：说"关闭边狱巴士"，爱丽丝会列出真要关的进程让老师点确认\n' +
-      '· 管校园网：问"网络怎么样"，或说"登录校园网"\n' +
       '· 管自己："隐藏""回来""回到右下角"\n' +
-      '· 跑脚本：说"运行脚本 xxx.js"（要在配置里打开 chat.allowScripts）\n' +
       '· 闲聊、报时间、报等级好感都在行'
   }
 ];
@@ -314,8 +308,6 @@ function composeActionReply(intent, result) {
       if (a.cmd === 'show') return '爱丽丝回来啦！';
       if (a.cmd === 'reset') return '爱丽丝已经回到右下角了。';
       return '好了。';
-    case 'net':
-      return '爱丽丝正在帮老师连校园网，连上会告诉老师。';
     case 'script': {
       const out = String(result.out || '').trim();
       return out ? `脚本跑完了：\n${out.slice(0, 400)}` : '脚本跑完了，没有输出。';
@@ -433,7 +425,7 @@ const SYSTEM_PROMPT = [
   '- 可以换行，但最多三行',
   '',
   '做事：',
-  '- 老师让你开程序、开网页、连校园网、跑脚本、或者动你自己的位置，就直接调用工具做完，然后用一句话告诉他结果',
+  '- 老师让你开程序、开网页、跑脚本、或者动你自己的位置，就直接调用工具做完，然后用一句话告诉他结果',
   '- 关程序要稳：先用 list_processes 找到真正在跑的那个，再关；名字对不上就先问老师是哪个，绝不猜、不凑',
   '- 每次关闭都会弹一个确认框，老师点了「关闭这些程序」才算数。返回说取消了就是没关，不要追问第二遍，也不要改口说已经关了',
   '- 只关老师点名的那一个，不要顺手清理别的；系统进程、杀毒软件、你自己都会被拒绝，遇到拒绝就如实说',
@@ -553,10 +545,10 @@ function getHistory() {
  */
 const COMPANION_RULES = `
 
-【现在是陪伴模式 —— 下面这些优先于前面「做事」和「边界」里关于开程序、连校园网、跑脚本、get_pet_state 的说法】
+【现在是陪伴模式 —— 下面这些优先于前面「做事」和「边界」里关于开程序、跑脚本、get_pet_state 的说法】
 老师只是想和你待在一起说说话，不希望你去操作电脑。
 - 你只有一个工具：web_search（联网搜索）。想知道天气、新闻、某个东西最近怎么样，就用它去查
-- 除了搜索，别的什么都别做：不开程序、不跑脚本、不连校园网、不碰任何设置（这些工具这次也没给你）
+- 除了搜索，别的什么都别做：不开程序、不跑脚本、不碰任何设置（这些工具这次也没给你）
 - 老师让你做这些时，温柔地说陪伴模式里不做这些，说「再见」就可以退出
 - 搜到的内容自己看过就好，用平常聊天的方式讲给老师听：不要罗列链接、不要贴网址、也别说"根据搜索结果"
 - 也别为了显得有用就乱搜：闲聊、情绪上的话、你自己就知道的事，都不用搜 —— 搜索有网络延迟，会让对话变卡
@@ -706,7 +698,7 @@ async function runLLM(text, ctx, opts) {
   let toolCtx = ctx;
   if (isCompanion) {
     // 陪伴模式：只给 scope:'safe' 的工具（目前只有联网搜索）。
-    // 开程序、跑脚本、连校园网这些会碰系统的一律不出现，dispatch 那侧也会拒。
+    // 开程序、跑脚本这些会碰系统的一律不出现，dispatch 那侧也会拒。
     baseHistory = companionHistory;
     systemText = companionSystemPrompt(ctx);
     toolCtx = Object.assign({}, ctx, { toolScope: 'safe' });
