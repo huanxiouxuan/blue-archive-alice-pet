@@ -138,9 +138,7 @@ function say(text, duration) {
   applyBubblePad(); // 还是放不下就让窗口长高，绝不许压到角色
   syncWindowHeight();
   hideBubbleAfter(duration || 2600);
-  // 同步给主进程 → 手机端
   try {
-    if (window.petAPI && window.petAPI.reportBubble) window.petAPI.reportBubble(raw);
   } catch (e) {}
 }
 
@@ -451,8 +449,6 @@ async function sendChat() {
     const r = await window.petAPI.chatSend(text);
     const reply = r && r.text ? r.text : '（爱丽丝没有回话）';
     pending.textContent = reply;
-    // 聊天走聊天框、不走气泡，手机端默认看不到，这里单独上报一份
-    if (r && r.text && window.petAPI.reportChatReply) window.petAPI.reportChatReply(r.text);
     bounce();
   } catch (e) {
     pending.textContent = '爱丽丝这边出了点问题，稍后再试试吧。';

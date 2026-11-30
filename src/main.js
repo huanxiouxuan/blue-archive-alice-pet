@@ -5,18 +5,6 @@ const { spawn, spawnSync } = require('child_process');
 const os = require('os');
 const http = require('http');
 
-/**
- * 关于手机端看屏幕的一个已知限制（实测结论，别再重复试）：
- *
- * 本进程以管理员运行（要给 AALC 游戏点按钮），而 Chromium 在提权进程里
- * 拿不到桌面视频流 —— getUserMedia / getDisplayMedia 一律
- * NotReadableError: Could not start video source。
- * 参考 electron#42882、electron#49127，Electron 30+ 开始出现。
- *
- * 试过但无效：--disable-features=WebRtcAllowWgcScreenCapturer,WebRtcAllowWgcWindowCapturer
- * 唯一可用的是 desktopCapturer.getSources 的缩略图路径，代价是每帧 ~850ms。
- * 所以 remote.js 里默认走「低频 + 长缓存」，刷新频率交给用户在手机端选。
- */
 
 const agent = require('./agent');
 const llm = require('./llm');
@@ -24,14 +12,6 @@ const llm = require('./llm');
 const usage = require('./usage');
 const scriptMgr = require('./scripts');
 const procs = require('./procs');
-// 手机端（remote/）是可选模块：发布到 GitHub 的版本不含它。
-// 这里用 try/catch 包起来，缺目录时 remote = null，其余功能照常工作。
-let remote = null;
-try {
-  remote = require('../remote/remote');
-} catch (err) {
-  console.log('REMOTE-UNAVAILABLE ' + ((err && err.message) || err));
-}
 const { createCapabilities, normalizeApps, resolveExe } = require('./capabilities');
 
 const ROOT = path.join(__dirname, '..');
@@ -83,15 +63,6 @@ const DEFAULT_CONFIG = {
   // 联网搜索：陪伴模式唯一允许的外部能力（agent.js 的 web_search 工具读这里）
   search: {
     enabled: true
-  },
-  // 手机端（PWA）：外网通过 Tailscale / Cloudflare Tunnel 反代到本机端口 。
-  // pairCode 为空时首次启动自动生成 6 位码，写进本文件后就不再变
-  remote: {
-    enabled: true,
-    port: 47654,
-    pairCode: '',
-    allowSnapshot: true,
-    snapshotMaxWidth: 1280
   },
   levelUpSound: 'assets/sounds/level_up_norm.wav',
   affectionUpSound: 'assets/sounds/love_up_norm.wav',
@@ -189,7 +160,6 @@ function loadConfig() {
   cfg.window = Object.assign({}, DEFAULT_CONFIG.window, cfg.window || {});
   // llm 也要合并默认值：老配置里没有这一段，直接读 cfg.llm.model 会 undefined
   cfg.llm = Object.assign({}, DEFAULT_CONFIG.llm, cfg.llm || {});
-  cfg.remote = Object.assign({}, DEFAULT_CONFIG.remote, cfg.remote || {});
   return cfg;
 }
 
@@ -716,287 +686,12 @@ function stopNotifyServer() {
   }
 }
 
-/* ── 手机端服务（remote/remote.js，端口 47654，监听 0.0.0.0）──────────
-   和上面 47653 那个只绑本机的播报口完全独立，互不影响。 */
-
-// 气泡内容要给手机端看，主进程记一份带过期时间
-let remoteBubble = null;
-let remoteProgressCache = { at: 0, data: null };
-
-function rememberBubble(text, ms) {
-  const t = String(text || '').trim();
-  if (!t) return;
-  remoteBubble = { text: t.slice(0, 300), until: Date.now() + (Number(ms) || 2600) };
-}
-
-// progressData() 每次都读进度文件，手机上每 500ms 拉一次太浪费，缓存 4 秒
-function remoteProgress() {
-  const now = Date.now();
-  if (remoteProgressCache.data && now - remoteProgressCache.at < 4000) {
-    return remoteProgressCache.data;
-  }
-  let d = null;
-  try {
-    d = progressData();
-  } catch (e) {
-    d = null;
-  }
-  remoteProgressCache = { at: now, data: d };
-  return d;
-}
-
-function remoteState() {
-  let bounds = null;
-  try {
-    if (win && !win.isDestroyed()) bounds = win.getBounds();
-  } catch (e) {}
-  let display = null;
-  try {
-    const p = screen.getPrimaryDisplay();
-    display = { width: p.bounds.width, height: p.bounds.height, scaleFactor: p.scaleFactor };
-  } catch (e) {}
-  return {
-    bounds,
-    display,
-    bubble: remoteBubble && Date.now() < remoteBubble.until ? remoteBubble.text : null,
-    progress: remoteProgress(),
-    version: app.getVersion()
-  };
-}
-
-// 本机对外可达的 IPv4 候选，按「手机能不能连上」打分排序
-// 不能只取第一个：装了 Radmin/Tailscale/VMware 之后，虚拟网卡常常排在 WiFi 前面，
-// 取到 26.x 或 100.x 这类地址手机会直接连不上。
-function ipv4Candidates() {
-  const out = [];
-  try {
-    const nets = os.networkInterfaces();
-    for (const name of Object.keys(nets)) {
-      for (const n of nets[name] || []) {
-        const fam = n.family;
-        if (!(fam === 'IPv4' || fam === 4) || n.internal) continue;
-        const ip = n.address;
-        if (/^169\.254\./.test(ip)) continue; // APIPA：没拿到 DHCP，连不通
-        let score = 0;
-        if (/^192\.168\./.test(ip)) score += 40;
-        else if (/^10\./.test(ip)) score += 35;
-        else if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) score += 30;
-        // Tailscale 用 100.64/10 的 CGNAT 段，只在自己网络内可达
-        if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) score -= 60;
-        // 虚拟网卡整体降权
-        if (/radmin|tailscale|vmware|virtualbox|vbox|hyper-?v|vethernet|loopback|tap|tun|wintun|zerotier|wireguard/i.test(name)) score -= 50;
-        // 真实物理网卡加权
-        if (/wlan|wi-?fi|wireless|无线|以太网|ethernet/i.test(name)) score += 10;
-        out.push({ ip, name, score });
-      }
-    }
-  } catch (e) {}
-  out.sort((a, b) => b.score - a.score);
-  return out;
-}
-
-// 给「手机端」菜单显示局域网地址用：取打分最高的那张网卡
-function primaryIPv4() {
-  const c = ipv4Candidates();
-  return c.length ? c[0].ip : '';
-}
-
-// Tailscale 地址（装了并登录才有），给外网访问用
-function tailscaleIPv4() {
-  try {
-    const nets = os.networkInterfaces();
-    for (const name of Object.keys(nets)) {
-      for (const n of nets[name] || []) {
-        const fam = n.family;
-        if (!(fam === 'IPv4' || fam === 4) || n.internal) continue;
-        if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(n.address)) return n.address;
-      }
-    }
-  } catch (e) {}
-  return '';
-}
-
-// 托盘「手机端」子菜单：看配对码、复制地址、重置配对码
-function mobileMenuTemplate() {
-  const cfg = loadConfig();
-  const port = (cfg.remote && cfg.remote.port) || 47654;
-  let info = { running: false, port: 0, pairCode: '', devices: 0, clients: 0 };
-  try {
-    info = remote.info();
-  } catch (e) {}
-  const code = info.pairCode || (cfg.remote && cfg.remote.pairCode) || '______';
-  const ip = primaryIPv4();
-  const lan = ip ? `http://${ip}:${port}` : `http://本机IP:${port}`;
-  const tsIp = tailscaleIPv4();
-  const tsUrl = tsIp ? `http://${tsIp}:${port}` : '';
-  // 除主地址外还有别的可用网卡时，单独列出来（换网络时能救急）
-  const others = ipv4Candidates()
-    .filter((c) => c.ip !== ip && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(c.ip))
-    .slice(0, 2);
-
-  return [
-    {
-      label: info.running ? `服务运行中 · 端口 ${info.port} · ${info.clients} 台在线` : '服务未启动',
-      enabled: false
-    },
-    { type: 'separator' },
-    {
-      label: `配对码：${code}　（点击复制）`,
-      click: () => {
-        clipboard.writeText(code);
-        notify('done', '配对码已复制到剪贴板', '', null, true);
-      }
-    },
-    {
-      label: `局域网地址：${lan}`,
-      click: () => {
-        clipboard.writeText(lan);
-        notify('done', '地址已复制到剪贴板', '', null, true);
-      }
-    },
-    ...(others.length
-      ? [
-          {
-            label: `其他地址：${others.map((c) => c.ip).join(' / ')}`,
-            submenu: others.map((c) => ({
-              label: `${c.name}：http://${c.ip}:${port}`,
-              click: () => {
-                clipboard.writeText(`http://${c.ip}:${port}`);
-                notify('done', '地址已复制到剪贴板', '', null, true);
-              }
-            }))
-          }
-        ]
-      : []),
-    ...(tsUrl
-      ? [
-          {
-            label: `外网地址：${tsUrl}（Tailscale）`,
-            click: () => {
-              clipboard.writeText(tsUrl);
-              notify('done', '外网地址已复制，手机需登录同一 Tailscale 账号', '', null, true);
-            }
-          }
-        ]
-      : []),
-    {
-      label: `已配对设备：${info.devices} 台`,
-      enabled: false
-    },
-    { type: 'separator' },
-    {
-      label: '重置配对码…',
-      click: async () => {
-        const r = await dialog.showMessageBox({
-          type: 'warning',
-          buttons: ['取消', '重置'],
-          defaultId: 0,
-          cancelId: 0,
-          title: '重置配对码',
-          message: '重置后，已配对的手机需要重新输入新配对码才能连接。',
-          detail: '已经连上的手机会断开。'
-        });
-        if (r.response !== 1) return;
-        try {
-          const next = remote.rotateCode();
-          const raw = readJSON(CONFIG_PATH, {});
-          raw.remote = Object.assign({}, raw.remote || {}, { pairCode: next });
-          saveConfig(raw);
-          notify('done', '配对码已重置：' + next, '', null, true);
-        } catch (e) {
-          dbg('REMOTE-ROTATE-FAIL', String(e && e.message));
-        }
-      }
-    },
-    {
-      label: '打开手机端说明',
-      click: () => {
-        const f = path.join(ROOT, 'remote', 'mobile', '怎么用.md');
-        if (fs.existsSync(f)) shell.openPath(f);
-        else shell.openPath(path.join(ROOT, 'remote', 'mobile'));
-      }
-    }
-  ];
-}
-
-function startRemoteServer() {
-  if (!remote) {
-    dbg('REMOTE-SKIP', '没有 remote/ 目录，手机端功能未安装');
-    return;
-  }
-  const cfg = loadConfig();
-  if (cfg.remote && cfg.remote.enabled === false) {
-    dbg('REMOTE-OFF', '配置里 enabled=false');
-    return;
-  }
-  remote.start({
-    root: ROOT,
-    port: (cfg.remote && cfg.remote.port) || 47654,
-    dbg,
-    getConfig: () => loadConfig(),
-    getState: () => remoteState(),
-    // 手机端点爱丽丝：电脑上出气泡但不出声（strict + 空音频 = 静音）
-    onSay: (tone, text) => {
-      rememberBubble(text, 2600 + Math.min(4000, text.length * 120));
-      notify(tone || 'done', text, '', null, true, false);
-      return true;
-    },
-    onChat: (text, send) => pushChatText(text, send),
-    onTap: () => tapProgress(),
-    onListening: (port, code) => {
-      // 把生成的配对码写回配置，方便在 pet.config.json 里看
-      try {
-        const raw = readJSON(CONFIG_PATH, {});
-        raw.remote = Object.assign({}, raw.remote || {}, { pairCode: code });
-        saveConfig(raw);
-      } catch (e) {}
-      lifeLog('REMOTE-UP', 'port=' + port + ' 配对码=' + code);
-      dbg('REMOTE-UP', 'port=' + port + ' code=' + code);
-    }
-  });
-}
-
-// 从 WorkBuddy 的任务列表快照里取当前任务标题
-function findTaskTitle(sessionId) {
-  try {
-    const base = path.join(os.homedir(), '.workbuddy');
-    let best = null;
-    for (const d of fs.readdirSync(base, { withFileTypes: true })) {
-      if (!d.isDirectory()) continue;
-      const f = path.join(base, d.name, 'sidebar-list-snapshot.json');
-      if (!fs.existsSync(f)) continue;
-      const mtime = fs.statSync(f).mtimeMs;
-      if (!best || mtime > best.mtime) best = { file: f, mtime };
-    }
-    if (!best) return '';
-    const data = JSON.parse(fs.readFileSync(best.file, 'utf8'));
-    const items = Array.isArray(data.items) ? data.items : [];
-    if (!items.length) return '';
-    if (sessionId) {
-      const hit = items.find((it) => it.id === sessionId);
-      if (hit && hit.title) return shortTitle(hit.title);
-    }
-    const sorted = items
-      .slice()
-      .sort((a, b) => (b.lastActivityAt || b.updatedAt || 0) - (a.lastActivityAt || a.updatedAt || 0));
-    return sorted[0] && sorted[0].title ? shortTitle(sorted[0].title) : '';
-  } catch (e) {
-    dbg('TITLE-ERR', String(e && e.message));
-    return '';
-  }
-}
-
-function shortTitle(t) {
-  const s = String(t).replace(/\s+/g, ' ').trim();
-  return s.length > 18 ? s.slice(0, 18) + '…' : s;
-}
 
 // 底层发送：不做节流、不选台词，菜单试听也走这里
 function notify(tone, text, soundUrl, volume, strict, thenLine) {
   if (!win || win.isDestroyed()) return;
   if (autoHidden) return; // 全屏游戏/视频中不打扰
   if (!win.isVisible()) win.showInactive();
-  if (text) rememberBubble(text, 2600 + Math.min(6000, String(text).length * 120));
   win.webContents.send('pet:notify', {
     tone: tone || 'done',
     text: text || '',
@@ -1922,8 +1617,6 @@ function rebuildTrayMenu() {
     { label: '陪伴模式', submenu: companionMenuTemplate() },
     { label: '重新加载素材', click: reloadPet },
     { label: '打开素材文件夹', click: () => shell.openPath(ASSETS_DIR) },
-    // 手机端菜单只在装了 remote/ 时出现（发布版没有这个目录）
-    ...(remote ? [{ label: '手机端', submenu: mobileMenuTemplate() }] : []),
     { label: '设置', submenu: settingsMenuTemplate(cfg) },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() }
@@ -2015,21 +1708,6 @@ function clearAnimCache() {
 
 ipcMain.handle('pet:progress', () => progressData());
 
-// 渲染层说出气泡时上报，手机端靠这个同步爱丽丝「正在说什么」
-ipcMain.on('pet:bubble', (event, text) => {
-  rememberBubble(text, 2600 + Math.min(6000, String(text || '').length * 120));
-});
-
-// 聊天回复上报：聊天回复画在聊天框里、不走气泡，手机端要靠这条才看得到
-ipcMain.on('pet:chat-reply', (event, text) => {
-  const t = String(text == null ? '' : text).trim();
-  if (!t) return;
-  try {
-    remote.pushChat('pet', t);
-  } catch (e) {
-    dbg('CHAT-REPLY-PUSH-FAIL', String(e && e.message));
-  }
-});
 
 ipcMain.handle('pet:tap', () => {
   const d = tapProgress();
@@ -2347,7 +2025,7 @@ ipcMain.on('pet:reset-position', () => resetPosition());
   ipcMain.handle('chat:send', async (e, text) => {
     const t = String(text == null ? '' : text).slice(0, 2000);
 
-    /* ⓪ 上一句是「要关掉这 N 个吗？」→ 这句先当回答处理（手机端走的是同一条路）
+    /* ⓪ 上一句是「要关掉这 N 个吗？」→ 这句先当回答处理（聊天是唯一的确认渠道）
      *   capabilities.answerPending 返回 null 说明这句不是在回答，照常往下走。 */
     try {
       const ans = await capabilities.answerPending(t);
@@ -2827,7 +2505,6 @@ if (!gotLock) {
     createWindow();
     createTray();
     startNotifyServer();
-    startRemoteServer();
     if (cfg.hideOnFullscreen) startFullscreenWatch();
     // 校园网登录不在宠物里跑：它由系统启动项（脚本/netlogin/自动登录.vbs 或注册表
     // AliceNetLogin 指向的 run.js）独立触发
@@ -2846,9 +2523,6 @@ if (!gotLock) {
     lifeLog('BEFORE-QUIT', '进程主动退出（托盘退出 / 菜单退出 / 系统关机）');
     stopFullscreenWatch();
     stopNotifyServer();
-    try {
-      remote.stop();
-    } catch (e) {}
     // 记账是 400ms 防抖写的，退出前把最后一点补进去（见 usage.js 的说明）
     try {
       usage.flush();

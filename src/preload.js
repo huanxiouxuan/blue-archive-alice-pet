@@ -29,8 +29,4 @@ contextBridge.exposeInMainWorld('petAPI', {
   // 外部（HTTP /chat）送字进来：展开对话框 → 写入输入框 → 可选自动发送
   onChatInline: (cb) => ipcRenderer.on('pet:chat-inline', (event, payload) => cb(payload)),
   onHoverRegion: (cb) => ipcRenderer.on('pet:hover-region', (event, hot) => cb(hot)),
-  // 把当前气泡文字上报给主进程，手机端才能同步显示爱丽丝在说什么
-  reportBubble: (text) => ipcRenderer.send('pet:bubble', text),
-  // 聊天回复单独上报：聊天走的是聊天框，不经过气泡，手机端拿不到
-  reportChatReply: (text) => ipcRenderer.send('pet:chat-reply', text)
 });
