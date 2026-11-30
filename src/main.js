@@ -269,7 +269,11 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'index.html'));
   dbg('WINDOW-CREATED', JSON.stringify(win.getBounds()));
   if (DEBUG) {
-    win.webContents.on('console-message', (e, level, msg) => dbg('RENDERER:', msg));
+    // 新版 Electron 的签名是 (event, details)，老写法 (e, level, msg) 会报 deprecated
+    win.webContents.on('console-message', (e, details) => {
+      const msg = details && typeof details === 'object' ? details.message : details;
+      dbg('RENDERER:', msg);
+    });
     win.webContents.on('did-finish-load', () => dbg('PAGE-LOADED'));
   }
   // 配置里音频路径写错时，开机就提示一次（等问候语说完）
