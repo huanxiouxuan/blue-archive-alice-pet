@@ -1,12 +1,37 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, screen, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, screen, shell, dialog, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, spawnSync } = require('child_process');
 const os = require('os');
 const http = require('http');
+
+/**
+ * 关于手机端看屏幕的一个已知限制（实测结论，别再重复试）：
+ *
+ * 本进程以管理员运行（要给 AALC 游戏点按钮），而 Chromium 在提权进程里
+ * 拿不到桌面视频流 —— getUserMedia / getDisplayMedia 一律
+ * NotReadableError: Could not start video source。
+ * 参考 electron#42882、electron#49127，Electron 30+ 开始出现。
+ *
+ * 试过但无效：--disable-features=WebRtcAllowWgcScreenCapturer,WebRtcAllowWgcWindowCapturer
+ * 唯一可用的是 desktopCapturer.getSources 的缩略图路径，代价是每帧 ~850ms。
+ * 所以 remote.js 里默认走「低频 + 长缓存」，刷新频率交给用户在手机端选。
+ */
+
 const agent = require('./agent');
 const llm = require('./llm');
+// 今日花费记账（token × 单价）。真实调用点只有一个：llm.js 的 _chatOnce
+const usage = require('./usage');
 const scriptMgr = require('./scripts');
+const procs = require('./procs');
+// 手机端（remote/）是可选模块：发布到 GitHub 的版本不含它。
+// 这里用 try/catch 包起来，缺目录时 remote = null，其余功能照常工作。
+let remote = null;
+try {
+  remote = require('../remote/remote');
+} catch (err) {
+  console.log('REMOTE-UNAVAILABLE ' + ((err && err.message) || err));
+}
 const { createCapabilities, normalizeApps, resolveExe } = require('./capabilities');
 
 const ROOT = path.join(__dirname, '..');
@@ -26,7 +51,7 @@ const DEFAULT_CONFIG = {
   clickThrough: true,
   startCorner: 'bottom-right',
   margin: 40,
-  doneLines: ['老师，任务完成啦！', '完成了，请验收～', '任务结束，爱丽丝待命。'],
+  doneLines: ['老师，任务完成啦！', '完成了，请验收～', '报告，作业已经交上去了！'],
   soundFile: 'assets/sounds/bang.wav',
   doneSound: 'assets/sounds/bang.wav',
   soundVolume: 0.5,
@@ -36,8 +61,16 @@ const DEFAULT_CONFIG = {
   // 聊天对话框（鼠标移到"聊一聊"上浮现）；agent 接入见 src/agent.js
   chat: {
     greeting: '老师，随时可以找爱丽丝聊天哦～',
-    allowScripts: false // 打开后，聊天里说"运行脚本 xxx.js"就能跑 scripts/ 里的脚本
+    allowScripts: false, // 打开后，聊天里说"运行脚本 xxx.js"就能跑 scripts/ 里的脚本
+    allowClose: true // 关闭程序的能力。**不管开不开，每次关闭前都会在聊天里问一遍，回「关闭」才动手**
   },
+  // 「关闭 X」的本地快速通道：用户嘴里的名字 → 真正的进程名。
+  // 没配在这里的程序也能关 —— 走 AI（它会先列进程、再在聊天里问），
+  // 这一段只是让常用那几个不走模型、秒出询问清单。
+  closeTargets: [
+    { key: 'limbus', name: '边狱巴士', words: ['边狱巴士', '巴士', 'limbus', 'aalc'], names: ['AALC.exe'] },
+    { key: 'uu', name: 'UU加速器', words: ['uu加速器', 'uu', '加速器'], names: ['uu_launcher.exe', 'uu_tray.exe'] }
+  ],
   // AI 大脑：右键菜单「AI 设置…」里填，存这里（.env 那套是 codeloom 的，宠物只认这一份）
   llm: {
     enabled: true,
@@ -50,6 +83,15 @@ const DEFAULT_CONFIG = {
   // 联网搜索：陪伴模式唯一允许的外部能力（agent.js 的 web_search 工具读这里）
   search: {
     enabled: true
+  },
+  // 手机端（PWA）：外网通过 Tailscale / Cloudflare Tunnel 反代到本机端口 。
+  // pairCode 为空时首次启动自动生成 6 位码，写进本文件后就不再变
+  remote: {
+    enabled: true,
+    port: 47654,
+    pairCode: '',
+    allowSnapshot: true,
+    snapshotMaxWidth: 1280
   },
   levelUpSound: 'assets/sounds/level_up_norm.wav',
   affectionUpSound: 'assets/sounds/love_up_norm.wav',
@@ -85,8 +127,16 @@ function lifeLog(tag, msg) {
   } catch (e) {}
 }
 
+/* ── 关闭程序：确认改在聊天里做 ──────────────────────
+   ★ "关程序"这个能力唯一的安全闸在 capabilities.js 的 answerPending()：
+     先在聊天里发出「要关掉这 N 个吗？」（清单 = 实际匹配到的进程），
+     老师回一句「关闭」才动手。**不再弹原生对话框** ——
+     老师主要用手机远程操作，框弹在电脑屏幕上等于关不了。
+   ★ 别加"记住选择 / 下次别再问"这类开关，每次都问一次才是设计前提。
+   ──────────────────────────────────────────────── */
+
 // 聊天里的"办事"能力（打开应用 / 开网页 / 控制宠物 / 叫校园网脚本 / 跑脚本）
-// 注意：校园网登录是外部脚本（netlogin/），这里只传一个"叫它"的函数，宠物不依赖它
+// 注意：校园网登录是外部脚本（脚本/netlogin/），这里只传一个"叫它"的函数，宠物不依赖它
 const capabilities = createCapabilities({
   ROOT,
   getWin: () => win,
@@ -139,6 +189,7 @@ function loadConfig() {
   cfg.window = Object.assign({}, DEFAULT_CONFIG.window, cfg.window || {});
   // llm 也要合并默认值：老配置里没有这一段，直接读 cfg.llm.model 会 undefined
   cfg.llm = Object.assign({}, DEFAULT_CONFIG.llm, cfg.llm || {});
+  cfg.remote = Object.assign({}, DEFAULT_CONFIG.remote, cfg.remote || {});
   return cfg;
 }
 
@@ -665,6 +716,246 @@ function stopNotifyServer() {
   }
 }
 
+/* ── 手机端服务（remote/remote.js，端口 47654，监听 0.0.0.0）──────────
+   和上面 47653 那个只绑本机的播报口完全独立，互不影响。 */
+
+// 气泡内容要给手机端看，主进程记一份带过期时间
+let remoteBubble = null;
+let remoteProgressCache = { at: 0, data: null };
+
+function rememberBubble(text, ms) {
+  const t = String(text || '').trim();
+  if (!t) return;
+  remoteBubble = { text: t.slice(0, 300), until: Date.now() + (Number(ms) || 2600) };
+}
+
+// progressData() 每次都读进度文件，手机上每 500ms 拉一次太浪费，缓存 4 秒
+function remoteProgress() {
+  const now = Date.now();
+  if (remoteProgressCache.data && now - remoteProgressCache.at < 4000) {
+    return remoteProgressCache.data;
+  }
+  let d = null;
+  try {
+    d = progressData();
+  } catch (e) {
+    d = null;
+  }
+  remoteProgressCache = { at: now, data: d };
+  return d;
+}
+
+function remoteState() {
+  let bounds = null;
+  try {
+    if (win && !win.isDestroyed()) bounds = win.getBounds();
+  } catch (e) {}
+  let display = null;
+  try {
+    const p = screen.getPrimaryDisplay();
+    display = { width: p.bounds.width, height: p.bounds.height, scaleFactor: p.scaleFactor };
+  } catch (e) {}
+  return {
+    bounds,
+    display,
+    bubble: remoteBubble && Date.now() < remoteBubble.until ? remoteBubble.text : null,
+    progress: remoteProgress(),
+    version: app.getVersion()
+  };
+}
+
+// 本机对外可达的 IPv4 候选，按「手机能不能连上」打分排序
+// 不能只取第一个：装了 Radmin/Tailscale/VMware 之后，虚拟网卡常常排在 WiFi 前面，
+// 取到 26.x 或 100.x 这类地址手机会直接连不上。
+function ipv4Candidates() {
+  const out = [];
+  try {
+    const nets = os.networkInterfaces();
+    for (const name of Object.keys(nets)) {
+      for (const n of nets[name] || []) {
+        const fam = n.family;
+        if (!(fam === 'IPv4' || fam === 4) || n.internal) continue;
+        const ip = n.address;
+        if (/^169\.254\./.test(ip)) continue; // APIPA：没拿到 DHCP，连不通
+        let score = 0;
+        if (/^192\.168\./.test(ip)) score += 40;
+        else if (/^10\./.test(ip)) score += 35;
+        else if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) score += 30;
+        // Tailscale 用 100.64/10 的 CGNAT 段，只在自己网络内可达
+        if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) score -= 60;
+        // 虚拟网卡整体降权
+        if (/radmin|tailscale|vmware|virtualbox|vbox|hyper-?v|vethernet|loopback|tap|tun|wintun|zerotier|wireguard/i.test(name)) score -= 50;
+        // 真实物理网卡加权
+        if (/wlan|wi-?fi|wireless|无线|以太网|ethernet/i.test(name)) score += 10;
+        out.push({ ip, name, score });
+      }
+    }
+  } catch (e) {}
+  out.sort((a, b) => b.score - a.score);
+  return out;
+}
+
+// 给「手机端」菜单显示局域网地址用：取打分最高的那张网卡
+function primaryIPv4() {
+  const c = ipv4Candidates();
+  return c.length ? c[0].ip : '';
+}
+
+// Tailscale 地址（装了并登录才有），给外网访问用
+function tailscaleIPv4() {
+  try {
+    const nets = os.networkInterfaces();
+    for (const name of Object.keys(nets)) {
+      for (const n of nets[name] || []) {
+        const fam = n.family;
+        if (!(fam === 'IPv4' || fam === 4) || n.internal) continue;
+        if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(n.address)) return n.address;
+      }
+    }
+  } catch (e) {}
+  return '';
+}
+
+// 托盘「手机端」子菜单：看配对码、复制地址、重置配对码
+function mobileMenuTemplate() {
+  const cfg = loadConfig();
+  const port = (cfg.remote && cfg.remote.port) || 47654;
+  let info = { running: false, port: 0, pairCode: '', devices: 0, clients: 0 };
+  try {
+    info = remote.info();
+  } catch (e) {}
+  const code = info.pairCode || (cfg.remote && cfg.remote.pairCode) || '______';
+  const ip = primaryIPv4();
+  const lan = ip ? `http://${ip}:${port}` : `http://本机IP:${port}`;
+  const tsIp = tailscaleIPv4();
+  const tsUrl = tsIp ? `http://${tsIp}:${port}` : '';
+  // 除主地址外还有别的可用网卡时，单独列出来（换网络时能救急）
+  const others = ipv4Candidates()
+    .filter((c) => c.ip !== ip && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(c.ip))
+    .slice(0, 2);
+
+  return [
+    {
+      label: info.running ? `服务运行中 · 端口 ${info.port} · ${info.clients} 台在线` : '服务未启动',
+      enabled: false
+    },
+    { type: 'separator' },
+    {
+      label: `配对码：${code}　（点击复制）`,
+      click: () => {
+        clipboard.writeText(code);
+        notify('done', '配对码已复制到剪贴板', '', null, true);
+      }
+    },
+    {
+      label: `局域网地址：${lan}`,
+      click: () => {
+        clipboard.writeText(lan);
+        notify('done', '地址已复制到剪贴板', '', null, true);
+      }
+    },
+    ...(others.length
+      ? [
+          {
+            label: `其他地址：${others.map((c) => c.ip).join(' / ')}`,
+            submenu: others.map((c) => ({
+              label: `${c.name}：http://${c.ip}:${port}`,
+              click: () => {
+                clipboard.writeText(`http://${c.ip}:${port}`);
+                notify('done', '地址已复制到剪贴板', '', null, true);
+              }
+            }))
+          }
+        ]
+      : []),
+    ...(tsUrl
+      ? [
+          {
+            label: `外网地址：${tsUrl}（Tailscale）`,
+            click: () => {
+              clipboard.writeText(tsUrl);
+              notify('done', '外网地址已复制，手机需登录同一 Tailscale 账号', '', null, true);
+            }
+          }
+        ]
+      : []),
+    {
+      label: `已配对设备：${info.devices} 台`,
+      enabled: false
+    },
+    { type: 'separator' },
+    {
+      label: '重置配对码…',
+      click: async () => {
+        const r = await dialog.showMessageBox({
+          type: 'warning',
+          buttons: ['取消', '重置'],
+          defaultId: 0,
+          cancelId: 0,
+          title: '重置配对码',
+          message: '重置后，已配对的手机需要重新输入新配对码才能连接。',
+          detail: '已经连上的手机会断开。'
+        });
+        if (r.response !== 1) return;
+        try {
+          const next = remote.rotateCode();
+          const raw = readJSON(CONFIG_PATH, {});
+          raw.remote = Object.assign({}, raw.remote || {}, { pairCode: next });
+          saveConfig(raw);
+          notify('done', '配对码已重置：' + next, '', null, true);
+        } catch (e) {
+          dbg('REMOTE-ROTATE-FAIL', String(e && e.message));
+        }
+      }
+    },
+    {
+      label: '打开手机端说明',
+      click: () => {
+        const f = path.join(ROOT, 'remote', 'mobile', '怎么用.md');
+        if (fs.existsSync(f)) shell.openPath(f);
+        else shell.openPath(path.join(ROOT, 'remote', 'mobile'));
+      }
+    }
+  ];
+}
+
+function startRemoteServer() {
+  if (!remote) {
+    dbg('REMOTE-SKIP', '没有 remote/ 目录，手机端功能未安装');
+    return;
+  }
+  const cfg = loadConfig();
+  if (cfg.remote && cfg.remote.enabled === false) {
+    dbg('REMOTE-OFF', '配置里 enabled=false');
+    return;
+  }
+  remote.start({
+    root: ROOT,
+    port: (cfg.remote && cfg.remote.port) || 47654,
+    dbg,
+    getConfig: () => loadConfig(),
+    getState: () => remoteState(),
+    // 手机端点爱丽丝：电脑上出气泡但不出声（strict + 空音频 = 静音）
+    onSay: (tone, text) => {
+      rememberBubble(text, 2600 + Math.min(4000, text.length * 120));
+      notify(tone || 'done', text, '', null, true, false);
+      return true;
+    },
+    onChat: (text, send) => pushChatText(text, send),
+    onTap: () => tapProgress(),
+    onListening: (port, code) => {
+      // 把生成的配对码写回配置，方便在 pet.config.json 里看
+      try {
+        const raw = readJSON(CONFIG_PATH, {});
+        raw.remote = Object.assign({}, raw.remote || {}, { pairCode: code });
+        saveConfig(raw);
+      } catch (e) {}
+      lifeLog('REMOTE-UP', 'port=' + port + ' 配对码=' + code);
+      dbg('REMOTE-UP', 'port=' + port + ' code=' + code);
+    }
+  });
+}
+
 // 从 WorkBuddy 的任务列表快照里取当前任务标题
 function findTaskTitle(sessionId) {
   try {
@@ -705,6 +996,7 @@ function notify(tone, text, soundUrl, volume, strict, thenLine) {
   if (!win || win.isDestroyed()) return;
   if (autoHidden) return; // 全屏游戏/视频中不打扰
   if (!win.isVisible()) win.showInactive();
+  if (text) rememberBubble(text, 2600 + Math.min(6000, String(text).length * 120));
   win.webContents.send('pet:notify', {
     tone: tone || 'done',
     text: text || '',
@@ -778,10 +1070,13 @@ function reloadPet() {
   const cfg = loadConfig();
   const lines = normalizeLines(cfg.lines);
   const doneLines = normalizeLines(cfg.doneLines);
+  clearAnimCache(); // 新加/改过的动作目录要能立刻被看到
   win.webContents.send('pet:reload', {
     config: { ...cfg, lines, doneLines },
     image: resolveImage(cfg),
-    sound: resolveDoneSound(cfg)
+    sound: resolveDoneSound(cfg),
+    anims: scanAnims(),
+    peek: resolvePeek()
   });
   const missing = [...lines, ...doneLines].filter((it) => it.soundMissing);
   dbg('RELOAD', 'lines=' + lines.length + ' doneLines=' + doneLines.length + ' missing=' + missing.length);
@@ -893,15 +1188,15 @@ function configForRenderer(cfg) {
 }
 
 /* ── 校园网登录：外部脚本，不驻留本进程 ────────────────
-   登录逻辑全在 netlogin/ 里（lib.js 引擎 + run.js 入口 + 自己的配置/日志）。
+   登录逻辑全在 脚本/netlogin/ 里（lib.js 引擎 + run.js 入口 + 自己的配置/日志）。
    宠物只做两件事：① 需要时把脚本叫起来 ② 脚本登录成功后通过 /say 回调，
-   让爱丽丝播报一句。删掉整个 netlogin 文件夹，宠物依然完整可用。
+   让爱丽丝播报一句。删掉整个 脚本/netlogin 文件夹，宠物依然完整可用。
    ──────────────────────────────────────────────────── */
 
 function runNetLogin(extraArgs) {
   const exe = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
-  const script = path.join(ROOT, 'netlogin', 'run.js');
-  if (!fs.existsSync(script)) return { ok: false, reason: 'netlogin/run.js 不在了' };
+  const script = path.join(ROOT, '脚本', 'netlogin', 'run.js');
+  if (!fs.existsSync(script)) return { ok: false, reason: '脚本/netlogin/run.js 不在了' };
   if (!fs.existsSync(exe)) return { ok: false, reason: '找不到 electron 可执行文件' };
   try {
     const args = [script].concat(Array.isArray(extraArgs) ? extraArgs : []);
@@ -1395,6 +1690,8 @@ function buildChatCtx() {
     config: loadConfig(),
     getNetOnline: () => probeOnline(4000),
     runAction: (action) => capabilities.run(action),
+    // 模型"关程序"前要先知道有什么在跑：这里给它一份进程表（带标题，才认得出游戏）
+    listProcesses: () => procs.listProcesses(false),
     root: ROOT,
     // 预设里的 script 类型：按 id 去 registry 里查，和对话框走同一个执行器
     runScript: async (id) => {
@@ -1566,7 +1863,9 @@ function scriptMenuTemplate() {
   const reg = scriptMgr.loadRegistry(ROOT);
   const cfg = loadConfig();
   const items = reg.scripts.map((s) => ({
-    label: s.desc ? `${s.name}（${s.desc}）` : s.name,
+    // 菜单里只显示脚本名。desc 仍保留在 registry.json 里供人查阅，
+    // 但不拼进标签 —— 拼起来一行太长，菜单宽度会被撑爆。
+    label: s.name,
     click: () => runScriptEntry(s)
   }));
   if (!items.length) {
@@ -1623,6 +1922,8 @@ function rebuildTrayMenu() {
     { label: '陪伴模式', submenu: companionMenuTemplate() },
     { label: '重新加载素材', click: reloadPet },
     { label: '打开素材文件夹', click: () => shell.openPath(ASSETS_DIR) },
+    // 手机端菜单只在装了 remote/ 时出现（发布版没有这个目录）
+    ...(remote ? [{ label: '手机端', submenu: mobileMenuTemplate() }] : []),
     { label: '设置', submenu: settingsMenuTemplate(cfg) },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() }
@@ -1645,12 +1946,90 @@ function resetPosition() {
 
 // ------- IPC -------
 
+/* ── 序列帧动画清单 ─────────────────────────────────────
+ * 扫 assets/anim/<动作名>/anim.json，给渲染层的播放器用。
+ * 必须在主进程读：渲染层是 file:// 页面，fetch 本地 json 会被 CORS 挡掉。
+ * 加新动作只要往 assets/anim/ 丢一个目录，不用改代码。
+ */
+// 贴边状态的「探头」图：角色半藏在屏幕外时显示这张
+function resolvePeek() {
+  const p = path.join(ASSETS_DIR, 'peek.png');
+  try {
+    if (!fs.existsSync(p)) return null;
+    return 'file:///' + p.replace(/\\/g, '/') + '?t=' + Math.round(fs.statSync(p).mtimeMs);
+  } catch (e) {
+    return null;
+  }
+}
+
+let animCache = null;
+function scanAnims() {
+  if (animCache) return animCache;
+  const base = path.join(ASSETS_DIR, 'anim');
+  const out = {};
+  let dirs = [];
+  try {
+    dirs = fs
+      .readdirSync(base, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+  } catch (e) {
+    return out;
+  }
+  for (const d of dirs) {
+    try {
+      const j = path.join(base, d, 'anim.json');
+      if (!fs.existsSync(j)) continue;
+      const cfg = JSON.parse(fs.readFileSync(j, 'utf8'));
+      if (!Array.isArray(cfg.frames) || !cfg.frames.length) continue;
+      out[d] = {
+        fps: Math.max(4, Math.min(30, Number(cfg.fps) || 12)),
+        width: Number(cfg.width) || 0,
+        height: Number(cfg.height) || 0,
+        loop: !!cfg.loop,
+        frames: cfg.frames.map((f) => 'file:///' + path.join(base, d, f).replace(/\\/g, '/'))
+      };
+    } catch (e) {
+      dbg('ANIM-SKIP ' + d + ' ' + (e && e.message));
+    }
+  }
+  animCache = out;
+  return out;
+}
+
 ipcMain.handle('pet:init', () => {
   const cfg = loadConfig();
-  return { config: configForRenderer(cfg), image: resolveImage(cfg), sound: resolveDoneSound(cfg) };
+  return {
+    config: configForRenderer(cfg),
+    image: resolveImage(cfg),
+    sound: resolveDoneSound(cfg),
+    anims: scanAnims(),
+    peek: resolvePeek()
+  };
 });
 
+// 托盘「重新加载素材」时把动画清单也清掉，否则新加的动作看不到
+function clearAnimCache() {
+  animCache = null;
+}
+
 ipcMain.handle('pet:progress', () => progressData());
+
+// 渲染层说出气泡时上报，手机端靠这个同步爱丽丝「正在说什么」
+ipcMain.on('pet:bubble', (event, text) => {
+  rememberBubble(text, 2600 + Math.min(6000, String(text || '').length * 120));
+});
+
+// 聊天回复上报：聊天回复画在聊天框里、不走气泡，手机端要靠这条才看得到
+ipcMain.on('pet:chat-reply', (event, text) => {
+  const t = String(text == null ? '' : text).trim();
+  if (!t) return;
+  try {
+    remote.pushChat('pet', t);
+  } catch (e) {
+    dbg('CHAT-REPLY-PUSH-FAIL', String(e && e.message));
+  }
+});
 
 ipcMain.handle('pet:tap', () => {
   const d = tapProgress();
@@ -1679,8 +2058,233 @@ ipcMain.on('pet:set-hot-rect', (e, rect) => {
   dbg('HOT-RECT', JSON.stringify(rect));
 });
 
+/* ── 窗口运动引擎：水平走动 ─────────────────────────────
+ * 桌宠的「走动」不是角色在窗口里平移——窗口才几百像素宽，角色在里面挪不出几步。
+ * 场景要的是「在桌面上走」，所以位移必须由主进程整体平移窗口。
+ *
+ * 只有水平位移：竖直方向的跳跃/抛物线已经随形变引擎一起去掉了（用户要求
+ * 角色不做形变，动作全部交给序列帧）。所以这里不再有 hop 字段。
+ */
+const moveState = {
+  timer: null,
+  last: 0,
+  dir: 0,
+  speed: 55,
+  until: 0,
+  walkStart: 0, // 这一趟走路的起点时刻
+  walkX0: 0 // 这一趟走路的起点 x
+};
+
+function moveStop() {
+  if (moveState.timer) clearInterval(moveState.timer);
+  moveState.timer = null;
+  moveState.dir = 0;
+}
+
+function moveArea(b) {
+  return screen.getDisplayNearestPoint({
+    x: b.x + Math.round(b.width / 2),
+    y: b.y + Math.round(b.height / 2)
+  }).workArea;
+}
+
+function moveTick() {
+  if (!win || win.isDestroyed()) return moveStop();
+  const wasWalking = moveState.dir !== 0; // 必须在撞界把 dir 归零之前记下来
+  const now = Date.now();
+  const dt = Math.min(0.1, (now - moveState.last) / 1000); // 掉帧时别一步跨太远
+  moveState.last = now;
+  const b = win.getBounds();
+  const area = moveArea(b);
+
+  let nx = b.x;
+
+  if (moveState.dir && now < moveState.until) {
+    // 走成「一步一顿」，不是匀速滑行。
+    // 匀速平移看起来就是一张贴纸在滑；每步先蹬地加速、落脚停住换脚，才有走路的重量感。
+    const STEP = 18; // 一步迈多远
+    const DUTY = 0.72; // 一步里 72% 的时间在迈，剩下 28% 踩实
+    const elapsed = (now - moveState.walkStart) / 1000;
+    const stepTime = Math.max(0.14, STEP / moveState.speed);
+    const idx = Math.floor(elapsed / stepTime);
+    const ph = (elapsed % stepTime) / stepTime;
+    const p = Math.min(1, ph / DUTY);
+    const eased = 1 - (1 - p) * (1 - p); // 先快后慢：起步的蹬地感
+    nx = moveState.walkX0 + moveState.dir * (idx + eased) * STEP;
+    // 可以贴出屏幕一点，但不许整个走丢
+    const minX = area.x - Math.round(b.width * 0.3);
+    const maxX = area.x + area.width - Math.round(b.width * 0.7);
+    if (nx <= minX) {
+      nx = minX;
+      moveState.dir = 0;
+    }
+    if (nx >= maxX) {
+      nx = maxX;
+      moveState.dir = 0;
+    }
+  } else if (moveState.dir) {
+    moveState.dir = 0;
+  }
+
+  const rx = Math.round(nx);
+  if (rx !== b.x) {
+    // 宽度必须传 winSize（期望值），不能传 b.width。
+    // Windows 在移动透明窗口时会重算尺寸，每次偏 1~2px 落在 resize 容差里不被纠正，
+    // 30fps 累积几秒就把窗口撑大一圈（实测宽 174 → 214，对话框跟着变宽）。
+    // 高度用实际值：它由对话框展开/收起的 pet:resize-window 管，这里多写反而会把它压回去。
+    win.setBounds({ x: rx, y: b.y, width: winSize.width, height: b.height });
+  }
+
+  if (!moveState.dir) {
+    moveStop();
+    if (win && !win.isDestroyed()) {
+      const [x, y] = win.getPosition();
+      saveState({ x, y }); // 只在停稳时存一次，不能每帧写盘
+    }
+  }
+
+  // 撞到屏幕边被自动停住时渲染层并不知道，会一直播走行帧。
+  // 这里补一条通知，让渲染层把帧停掉。
+  if (wasWalking && !moveState.dir && win && !win.isDestroyed()) {
+    try {
+      win.webContents.send('pet:walk-end');
+    } catch (e) {}
+  }
+}
+
+function moveStart() {
+  if (!win || win.isDestroyed() || moveState.timer) return;
+  moveState.last = Date.now();
+  moveState.timer = setInterval(moveTick, 33);
+}
+
+ipcMain.on('pet:walk', (e, opt) => {
+  if (!win || win.isDestroyed()) return;
+  const o = opt || {};
+  if (o.stop) {
+    moveState.dir = 0;
+    return;
+  }
+  if (dragOrigin) return; // 用户正在拖，自动动作让位
+  moveState.dir = Number(o.dir) > 0 ? 1 : -1;
+  moveState.speed = Math.max(20, Math.min(200, Number(o.speed) || 55));
+  moveState.walkStart = Date.now();
+  moveState.walkX0 = win.getBounds().x;
+  moveState.until = Date.now() + Math.max(200, Math.min(20000, Number(o.ms) || 1200));
+  moveStart();
+});
+
+/* ── 贴边吸附 ──────────────────────────────────────────
+ * 拖到离屏幕边缘很近时松手自动吸附：角色一半藏到屏幕外，只露出「探头」图；
+ * 鼠标移上去探出来，移开再缩回去。
+ */
+const SNAP_GAP = 70;      // 松手时离边缘多少像素内会吸附
+const SNAP_HIDE_PX = 36;  // 吸附后藏到屏幕外的像素数。
+                          // 不能按窗口宽的比例算：探头图只占窗口宽度的一小半，
+                          // 按 45% 藏会把整张图推出屏幕（踩过）。
+let snapSide = null;     // 'left' | 'right' | null
+let snapAnim = null;
+let snapPeeking = false;
+
+function snapArea() {
+  if (!win || win.isDestroyed()) return null;
+  const b = win.getBounds();
+  return screen.getDisplayNearestPoint({
+    x: Math.round(b.x + b.width / 2),
+    y: Math.round(b.y + b.height / 2)
+  }).workArea;
+}
+
+// 吸附状态下窗口应停的 x；hidden=true 是藏起来的位置，false 是探出来的位置
+function snapX(side, hidden) {
+  if (!win || win.isDestroyed()) return 0;
+  const b = win.getBounds();
+  const area = snapArea();
+  if (!area) return b.x;
+  const hide = SNAP_HIDE_PX;
+  void b;
+  if (side === 'left') return hidden ? area.x - hide : area.x;
+  return hidden ? area.x + area.width - winSize.width + hide : area.x + area.width - winSize.width;
+}
+
+function animateWinX(target, ms, save) {
+  if (!win || win.isDestroyed()) return;
+  if (snapAnim) clearInterval(snapAnim);
+  const from = win.getBounds().x;
+  const dist = target - from;
+  if (!dist) return;
+  if (moveState.timer) moveStop(); // 自动走动让位
+  const dur = Math.max(80, ms || 180);
+  const t0 = Date.now();
+  snapAnim = setInterval(() => {
+    if (!win || win.isDestroyed()) {
+      clearInterval(snapAnim);
+      snapAnim = null;
+      return;
+    }
+    const k = Math.min(1, (Date.now() - t0) / dur);
+    const ease = 1 - Math.pow(1 - k, 3);
+    const cur = win.getBounds();
+    // 必须每次把「期望尺寸」钉死写回，不能只移动、也不能回读当前尺寸。
+    // Windows 移动透明窗口时会顺手重算尺寸，不覆写就会一轮涨几像素（实测 250→272 / 330→358），
+    // 回读当前尺寸则等于把漂移值当新基准，涨得更快（330→570）。
+    win.setBounds(
+      { x: Math.round(from + dist * ease), y: cur.y, width: winSize.width, height: winSize.height },
+      false
+    );
+    if (k >= 1) {
+      clearInterval(snapAnim);
+      snapAnim = null;
+      if (save !== false) {
+        const [fx, fy] = win.getPosition();
+        saveState({ x: fx, y: fy });
+      }
+    }
+  }, 16);
+}
+
+function snapTo(side) {
+  if (!win || win.isDestroyed()) return;
+  snapSide = side;
+  snapPeeking = false;
+  animateWinX(snapX(side, true), 220, false); // 吸附位置不写进状态文件，重启后要保持完整可见
+  dbg('SNAP', side);
+  try { win.webContents.send('pet:snap', { side }); } catch (e) {}
+}
+
+function unsnap(silent, keepPos) {
+  if (!win || !snapSide) return;
+  const side = snapSide;
+  snapSide = null;
+  snapPeeking = false;
+  if (snapAnim) {
+    clearInterval(snapAnim);
+    snapAnim = null;
+  }
+  if (!keepPos) animateWinX(snapX(side, false), 220, true);
+  dbg('UNSNAP', side);
+  // silent 只表示「不移动窗口」，换图的通知必须发 —— 否则拖走以后还挂着探头图
+  try { win.webContents.send('pet:snap', { side: null }); } catch (e) {}
+}
+
+function maybeSnap() {
+  if (!win || win.isDestroyed() || snapSide) return;
+  const b = win.getBounds();
+  const area = snapArea();
+  if (!area) return;
+  const left = b.x - area.x;
+  const right = area.x + area.width - (b.x + b.width);
+  if (left <= SNAP_GAP && left <= right) snapTo('left');
+  else if (right <= SNAP_GAP) snapTo('right');
+}
+
 ipcMain.on('pet:drag-begin', () => {
   if (win) {
+    moveState.dir = 0;
+    moveState.dir = 0; // 上手了，自动动作立刻停
+    // 一上手就取消吸附：只清状态、不动窗口。
+    // 动窗口会触发一段 200ms 动画，动画在拖动过程中还在跑，会把手指拖出来的位置抢回去。
+    if (snapSide) unsnap(true, true);
     dragOrigin = win.getPosition();
     dbg('DRAG-BEGIN', JSON.stringify(win.getBounds()));
   }
@@ -1698,13 +2302,24 @@ ipcMain.on('pet:drag-move', (e, delta) => {
   });
 });
 
-ipcMain.on('pet:drag-end', () => {
+ipcMain.on('pet:drag-end', (event, moved) => {
   if (win) {
     dragOrigin = null;
     dbg('DRAG-END', JSON.stringify(win.getBounds()));
     const [x, y] = win.getPosition();
     saveState({ x, y });
+    // 只有真的拖动过才吸附：单纯点一下宠物（没移动）不该把它吸到边上
+    if (moved !== false) maybeSnap();
   }
+});
+
+// 吸附状态下鼠标进出：探出去 / 缩回来
+ipcMain.on('pet:peek', (event, show) => {
+  if (!win || !snapSide) return;
+  const want = !!show;
+  if (snapPeeking === want) return;
+  snapPeeking = want;
+  animateWinX(snapX(snapSide, !want), 180, false);
 });
 
 ipcMain.on('pet:contextmenu', () => {
@@ -1731,6 +2346,19 @@ ipcMain.on('pet:reset-position', () => resetPosition());
   // 聊天对话框：先看是不是清单里的脚本触发词（如"连接校园网"），不是再交给 agent
   ipcMain.handle('chat:send', async (e, text) => {
     const t = String(text == null ? '' : text).slice(0, 2000);
+
+    /* ⓪ 上一句是「要关掉这 N 个吗？」→ 这句先当回答处理（手机端走的是同一条路）
+     *   capabilities.answerPending 返回 null 说明这句不是在回答，照常往下走。 */
+    try {
+      const ans = await capabilities.answerPending(t);
+      if (ans) {
+        dbg('CHAT-CLOSE-ANSWER', JSON.stringify(t.slice(0, 20)), '->', JSON.stringify(ans.text.slice(0, 40)));
+        return { text: ans.text };
+      }
+    } catch (err) {
+      dbg('CHAT-CLOSE-ANSWER-ERR', String((err && err.message) || err));
+    }
+
     const reg = scriptMgr.loadRegistry(ROOT);
     const hit = scriptMgr.match(t, reg);
     if (hit) {
@@ -1744,8 +2372,13 @@ ipcMain.on('pet:reset-position', () => resetPosition());
     const ctx = buildChatCtx();
     try {
       const reply = await agent.handleMessage(t, ctx);
-      dbg('CHAT-SEND', JSON.stringify(t.slice(0, 40)), '->', JSON.stringify(String((reply && reply.text) || '').slice(0, 60)));
-      return { text: String((reply && reply.text) || '') };
+      // ★ 本轮刚发出关闭询问时，清单原文一定要出现在聊天里：
+      //   手机上只看得见聊天消息，模型自己转述会漏掉 PID、也可能说得含糊。
+      const ask = capabilities.pendingAsk();
+      let out = String((reply && reply.text) || '');
+      if (ask && out.indexOf(ask) < 0) out = out ? out + '\n\n' + ask : ask;
+      dbg('CHAT-SEND', JSON.stringify(t.slice(0, 40)), '->', JSON.stringify(out.slice(0, 60)));
+      return { text: out };
     } catch (err) {
       dbg('CHAT-ERR', String((err && err.message) || err));
       return { text: '', error: String((err && err.message) || err) };
@@ -1816,7 +2449,9 @@ ipcMain.handle('llm:test', async (e, input) => {
       model: src.model,
       thinking: false, // 测试不关心思考模式，关掉更快更省
       timeoutMs: 20000,
-      maxRetries: 0 // 测试按钮要的是"立刻告诉我行不行"，不是重试三次
+      maxRetries: 0, // 测试按钮要的是"立刻告诉我行不行"，不是重试三次
+      // 自定义单价也要带上：这次测试是真花钱的，"今日花费"里该按用户的价算
+      prices: ((loadConfig() || {}).llm || {}).prices
     });
     const t0 = Date.now();
     const r = await client.chat({
@@ -1853,6 +2488,20 @@ ipcMain.handle('llm:balance', async (e, input) => {
     return r;
   } catch (err) {
     return { ok: false, providerName: '', items: [], error: String((err && err.message) || err) };
+  }
+});
+
+/* 今日花费。读的是本机记账文件（.pet-usage.json），不联网、瞬时返回 ——
+   所以这里没有"查询中"状态，设置页打开时就该直接看到数。
+   单价用已保存配置里的 llm.prices（用户手填的优先），否则用默认表。 */
+ipcMain.handle('llm:usage', () => {
+  try {
+    const cfg = (loadConfig() || {}).llm || {};
+    const u = usage.today(cfg);
+    if (u && u.ok) dbg('LLM-USAGE', `calls=${u.calls} tokens=${u.totalTokens} cost=${u.cost}`);
+    return u;
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
   }
 });
 
@@ -2108,9 +2757,12 @@ function safeProgress() {
 
 // 对话框展开 / 收起时按内容高度改窗口：顶部锚点不动，只向下长
 // 底部越出工作区时（宠物贴在屏幕底边）才把窗口整体上移，免得对话框被屏幕/任务栏裁掉
+// 气泡变长时渲染层会把「头顶要留多高」一并传上来（pad），此时窗口整体上移同样的量，
+// 角色在屏幕上的位置保持不变 —— 否则长台词一出现，角色会被顶下去或者被气泡盖住。
 let lastChatResizeAt = 0;
 let chatShift = 0; // 因底部越界被顶上去的量，收起时归还
-ipcMain.on('pet:resize-window', (e, h) => {
+let lastBubblePad = 64; // 与 style.css 里 #stage 的 padding-top 初始值一致
+ipcMain.on('pet:resize-window', (e, h, pad) => {
   if (!win || win.isDestroyed()) return;
   const next = Math.max(80, Math.min(1200, Math.round(Number(h) || 0)));
   if (!next) return;
@@ -2119,20 +2771,35 @@ ipcMain.on('pet:resize-window', (e, h) => {
   const b = win.getBounds();
   if (Math.abs(b.height - next) <= 2) return;
   lastChatResizeAt = Date.now();
-  winSize = { width: b.width, height: next };
-  // 同时指定尺寸，防止系统在改尺寸过程中重算窗口大小
-  let y = b.y;
+  winSize = { width: winSize.width, height: next };
+
+  // 气泡占的空间变了多少，窗口就反向位移多少，保证角色屏幕位置不动
+  const nextPad = Number(pad) > 0 ? Math.min(260, Math.round(Number(pad))) : lastBubblePad;
+  const deltaPad = nextPad - lastBubblePad;
+  lastBubblePad = nextPad;
+
   const area = screen.getDisplayNearestPoint({ x: b.x, y: b.y }).workArea;
-  const overflow = b.y + next - (area.y + area.height);
-  if (overflow > 0) {
-    y = Math.max(area.y, b.y - overflow);
-    chatShift = b.y - y;
+  const maxY = area.y + area.height - next;
+  let y = b.y - deltaPad;
+  const natural = y; // 没被顶上去时的理想位置，用来算 chatShift
+
+  if (y > maxY) {
+    y = Math.max(area.y, maxY);
+    chatShift = natural - y;
   } else if (chatShift > 0) {
-    y = b.y + chatShift; // 不需要顶回去了，把位置还给宠物
+    // 之前被顶上去过，现在有空间了把位置还回去
+    y = Math.min(natural + chatShift, maxY);
     chatShift = 0;
   }
+  if (y < area.y) y = area.y;
+
   win.setBounds({ x: b.x, y, width: b.width, height: next });
-  dbg('WINDOW-RESIZE', b.height + ' -> ' + next + (y !== b.y ? ` (y ${b.y} -> ${y})` : ''));
+  dbg(
+    'WINDOW-RESIZE',
+    `${b.height} -> ${next}` +
+      (deltaPad ? ` pad ${lastBubblePad - deltaPad} -> ${lastBubblePad}` : '') +
+      (y !== b.y ? ` y ${b.y} -> ${y}` : '')
+  );
 });
 
 // ------- App lifecycle -------
@@ -2160,8 +2827,10 @@ if (!gotLock) {
     createWindow();
     createTray();
     startNotifyServer();
+    startRemoteServer();
     if (cfg.hideOnFullscreen) startFullscreenWatch();
-    // 校园网登录不在宠物里跑：它由系统启动项（netlogin/自动登录.vbs）独立触发
+    // 校园网登录不在宠物里跑：它由系统启动项（脚本/netlogin/自动登录.vbs 或注册表
+    // AliceNetLogin 指向的 run.js）独立触发
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -2177,6 +2846,13 @@ if (!gotLock) {
     lifeLog('BEFORE-QUIT', '进程主动退出（托盘退出 / 菜单退出 / 系统关机）');
     stopFullscreenWatch();
     stopNotifyServer();
+    try {
+      remote.stop();
+    } catch (e) {}
+    // 记账是 400ms 防抖写的，退出前把最后一点补进去（见 usage.js 的说明）
+    try {
+      usage.flush();
+    } catch (e) {}
   });
   app.on('render-process-gone', (e, details) => {
     dbg('APP-EVENT render-process-gone ' + JSON.stringify(details));

@@ -12,6 +12,7 @@
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
+const { intentDirection, CLOSE_RE } = require('./text-intent');
 
 const REGISTRY_REL = path.join('scripts', 'registry.json');
 
@@ -55,17 +56,27 @@ function loadRegistry(root) {
 }
 
 // 一句话里命中哪个脚本（取最长的触发词，最具体的优先）
+//
+// ★ 这里是"子串包含"，不是"整句相等" —— 好处是"帮我打开一下边狱巴士吧"能命中，
+//   代价是"关闭边狱巴士"里也含 "边狱巴士"，会被当成启动指令真的把游戏开出来。
+//   所以命中之后必须再问一次方向：句子在让某个东西**停下**时，不跑启动类脚本。
+//   例外是触发词自己就带关闭语义（"关闭边狱巴士" 将来真做成脚本时），那种仍然命中。
 function match(text, registry) {
   const t = String(text || '').replace(/\s+/g, '');
   if (!t || !registry || !registry.scripts) return null;
+  const dir = intentDirection(t);
   let best = null;
   for (const s of registry.scripts) {
     for (const trig of s.triggers) {
       const k = trig.replace(/\s+/g, '');
-      if (k && t.indexOf(k) >= 0 && (!best || k.length > best.len)) best = { entry: s, len: k.length };
+      if (k && t.indexOf(k) >= 0 && (!best || k.length > best.len)) best = { entry: s, len: k.length, key: k };
     }
   }
-  return best ? best.entry : null;
+  if (!best) return null;
+  // ★ stop  = "让它停下"；mixed = "关掉再打开"（要重启，本地只开不关是错的）
+  //   两种都不跑启动类脚本，交给上层。触发词自身带关闭语义的仍然命中。
+  if ((dir === 'stop' || dir === 'mixed') && !CLOSE_RE.test(best.key)) return null;
+  return best.entry;
 }
 
 // 把清单条目翻译成实际命令；任何非法项都退化成明确错误，不抛异常

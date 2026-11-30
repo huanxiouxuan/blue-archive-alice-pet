@@ -1,0 +1,19 @@
+{
+  "_说明": "脚本清单：triggers 里任意一句话都能从对话框触发；kind 支持 node / electron / py / bat / ps1；background=true 表示后台跑（不等输出）；timeout 是前台脚本超时毫秒数（默认 30000）。这是发布版自带的示例，加自己的脚本照着 hello 抄一条即可",
+  "scripts": [
+    {
+      "id": "hello",
+      "name": "示例脚本",
+      "desc": "输出会回给对话框",
+      "triggers": [
+        "运行示例脚本",
+        "跑一下示例脚本",
+        "试一下脚本"
+      ],
+      "kind": "node",
+      "target": "scripts/hello.js",
+      "args": [],
+      "background": false
+    }
+  ]
+}

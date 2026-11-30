@@ -1,10 +1,10 @@
 {
   "image": "auto",
   "window": {
-    "width": 230,
+    "width": 330,
     "height": 332
   },
-  "scale": 1,
+  "scale": 0.75,
   "alwaysOnTop": true,
   "autoStart": true,
   "hideOnFullscreen": true,
@@ -26,11 +26,6 @@
       "text": "报告，作业已经交上去了！",
       "sound": "assets/sounds/done_ja_03.wav",
       "volume": 0.5
-    },
-    {
-      "text": "任务结束，爱丽丝待命。",
-      "sound": "assets/sounds/done_ja_04.wav",
-      "volume": 0.5
     }
   ],
   "soundFile": "assets/sounds/bang.wav",
@@ -44,8 +39,9 @@
     "和爱丽丝的好感等级上升了！爱丽丝……可以多对老师撒撒娇吗？"
   ],
   "chat": {
+    "allowClose": true,
     "greeting": "老师，随时可以找爱丽丝聊天哦～",
-    "allowScripts": false
+    "allowScripts": true
   },
   "llm": {
     "enabled": true,
@@ -54,6 +50,9 @@
     "model": "deepseek-flash",
     "thinking": false,
     "maxTokens": 600
+  },
+  "search": {
+    "enabled": true
   },
   "levelUpSound": "assets/sounds/level_up_norm.wav",
   "affectionUpSound": "assets/sounds/love_up_norm.wav",
@@ -184,7 +183,5 @@
     ],
     "memoryDir": "桌面宠物记忆"
   },
-  "search": {
-    "enabled": true
-  }
+  "closeTargets": []
 }

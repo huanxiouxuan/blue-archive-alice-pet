@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>动作预览 · shy</title>
+<style>
+  html,body{margin:0;height:100%;font-family:"Microsoft YaHei",system-ui,sans-serif;background:#f5f6f8;color:#1f2937}
+  #bar{display:flex;align-items:center;gap:14px;padding:10px 16px;background:#fff;border-bottom:1px solid #e5e7eb;font-size:13px;flex-wrap:wrap}
+  #bar b{font-weight:500}
+  button{font:inherit;padding:5px 12px;border-radius:7px;border:1px solid #d1d5db;background:#fff;cursor:pointer}
+  button:hover{background:#f3f4f6}
+  button.on{background:#1f2937;color:#fff;border-color:#1f2937}
+  #stage{position:relative;display:flex;align-items:flex-end;justify-content:center;height:calc(100% - 49px);overflow:hidden}
+  #stage.checker{background-image:linear-gradient(45deg,#e3e5e9 25%,transparent 25%),linear-gradient(-45deg,#e3e5e9 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e3e5e9 75%),linear-gradient(-45deg,transparent 75%,#e3e5e9 75%);background-size:22px 22px;background-position:0 0,0 11px,11px -11px,-11px 0}
+  #stage.gray{background:#d8dbe0}
+  #stage.dark{background:#2b2f36}
+  #stage.wall{background:#dfe7f3}
+  #pet{image-rendering:auto;transform-origin:50% 100%;display:block}
+  #hud{position:absolute;left:12px;bottom:10px;font-size:12px;color:#6b7280;background:rgba(255,255,255,.8);padding:4px 9px;border-radius:6px}
+</style></head>
+<body>
+<div id="bar">
+  <b>动作预览</b>
+  <span id="info"></span>
+  <button id="play" class="on">暂停</button>
+  <label>速度 <input id="speed" type="range" min="0.3" max="2" step="0.1" value="1" style="width:90px;vertical-align:middle"></label>
+  <label>大小 <input id="zoom" type="range" min="0.5" max="1.6" step="0.1" value="1" style="width:90px;vertical-align:middle"></label>
+  <span>背景</span>
+  <button data-bg="checker" class="on">棋盘</button>
+  <button data-bg="gray">浅灰</button>
+  <button data-bg="dark">深色</button>
+  <button data-bg="wall">桌面色</button>
+</div>
+<div id="stage" class="checker">
+  <img id="pet" alt="">
+  <div id="hud"></div>
+</div>
+<script>
+const FRAMES = ["shy/f000.png", "shy/f001.png", "shy/f002.png", "shy/f003.png", "shy/f004.png", "shy/f005.png", "shy/f006.png", "shy/f007.png", "shy/f008.png", "shy/f009.png", "shy/f010.png", "shy/f011.png", "shy/f012.png", "shy/f013.png", "shy/f014.png", "shy/f015.png", "shy/f016.png", "shy/f017.png", "shy/f018.png", "shy/f019.png", "shy/f020.png", "shy/f021.png", "shy/f022.png", "shy/f023.png", "shy/f024.png", "shy/f025.png", "shy/f026.png", "shy/f027.png", "shy/f028.png", "shy/f029.png", "shy/f030.png", "shy/f031.png", "shy/f032.png", "shy/f033.png", "shy/f034.png", "shy/f035.png", "shy/f036.png", "shy/f037.png", "shy/f038.png", "shy/f039.png", "shy/f040.png", "shy/f041.png", "shy/f042.png", "shy/f043.png", "shy/f044.png", "shy/f045.png", "shy/f046.png", "shy/f047.png"];
+const FPS = 12;
+const W = 308, H = 600;
+const img = document.getElementById('pet');
+const hud = document.getElementById('hud');
+const info = document.getElementById('info');
+info.textContent = FRAMES.length + ' 帧 · ' + FPS + 'fps · ' + W + 'x' + H + ' · 循环';
+
+let loaded = 0, imgs = [];
+FRAMES.forEach((src, i) => {
+  const im = new Image(); im.src = src;
+  im.onload = () => { loaded++; if (loaded === FRAMES.length) { img.src = FRAMES[0]; } };
+  imgs.push(im);
+});
+
+let idx = 0, playing = true, speed = 1, zoom = 1, acc = 0, last = performance.now();
+function fit() {
+  const s = Math.min((window.innerHeight - 80) / H, (window.innerWidth - 80) / W);
+  img.width = Math.round(W * s * zoom);
+  img.height = Math.round(H * s * zoom);
+}
+window.addEventListener('resize', fit);
+
+function loop(now) {
+  const dt = (now - last) / 1000; last = now;
+  if (playing) {
+    acc += dt * speed;
+    const step = 1 / FPS;
+    while (acc >= step) { acc -= step; idx = (idx + 1) % FRAMES.length; }
+    if (imgs[idx] && imgs[idx].complete) img.src = FRAMES[idx];
+  }
+  hud.textContent = '第 ' + (idx + 1) + ' / ' + FRAMES.length + ' 帧';
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('play').onclick = (e) => {
+  playing = !playing;
+  e.target.textContent = playing ? '暂停' : '播放';
+  e.target.classList.toggle('on', playing);
+};
+document.getElementById('speed').oninput = (e) => { speed = Number(e.target.value); };
+document.getElementById('zoom').oninput = (e) => { zoom = Number(e.target.value); fit(); };
+document.querySelectorAll('[data-bg]').forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll('[data-bg]').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    document.getElementById('stage').className = b.dataset.bg;
+  };
+});
+
+fit();
+requestAnimationFrame(loop);
+</script>
+</body></html>

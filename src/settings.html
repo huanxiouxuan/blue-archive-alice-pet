@@ -101,6 +101,27 @@
   .balance-sub.err { color: #c0392b; }
   .balance-sub.warn { color: #b26a00; }
 
+  /* 今日花费卡片：和额度卡片同一套视觉（同一块灰底、同一个字号体系），
+     只把强调色换成靛蓝，免得两张卡看起来像同一个数的两种说法。 */
+  .usage {
+    padding: 10px 12px 11px; border-radius: 10px; background: #f6f8fb; margin-bottom: 14px;
+    border: 1px solid rgba(0,0,0,0.04);
+  }
+  .usage-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+  .usage-title { font-size: 12px; color: #4b5563; }
+  .usage-title .est {
+    font-size: 10px; padding: 1px 6px; border-radius: 20px; margin-left: 6px;
+    background: #eef2ff; color: #4f46e5; line-height: 1.6;
+  }
+  .usage-main {
+    font-size: 20px; font-weight: 600; line-height: 1.3; color: #1f2328;
+    letter-spacing: .2px; font-variant-numeric: tabular-nums; min-height: 26px;
+  }
+  .usage-main .unit { font-size: 13px; font-weight: 500; color: #6b7280; margin-right: 2px; }
+  .usage-main.dim { font-size: 13px; font-weight: 400; color: #6b7280; }
+  .usage-sub { font-size: 11px; color: #6b7280; margin-top: 3px; line-height: 1.55; word-break: break-word; }
+  .usage-sub.warn { color: #b26a00; }
+
   /* 权限卡片：两个按钮里永远只有一个可点（当前模式那个是灰的） */
   .perm {
     padding: 10px 12px 11px; border-radius: 10px; background: #f6f8fb; margin-bottom: 14px;
@@ -202,6 +223,17 @@
       </div>
       <div class="balance-main dim" id="balanceMain">还没查</div>
       <div class="balance-sub" id="balanceSub">填好 Key 后点「刷新」，能查 DeepSeek / Kimi / 硅基流动。</div>
+    </div>
+
+    <!-- 今日花费：本地记账，不联网。放在额度下面是因为它回答的是另一个问题 ——
+         「余额还剩多少」是账本的存量，「今天花了多少」是今天的流量，两个要对着看。 -->
+    <div class="usage">
+      <div class="usage-top">
+        <span class="usage-title">今日花费<span class="est">估算</span></span>
+        <button class="ghost mini" id="btnUsage" type="button">刷新</button>
+      </div>
+      <div class="usage-main dim" id="usageMain">统计中…</div>
+      <div class="usage-sub" id="usageSub"></div>
     </div>
 
     <div class="perm">

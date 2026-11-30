@@ -1,5 +1,6 @@
 const img = document.getElementById('pet');
 const bubble = document.getElementById('bubble');
+const stage = document.getElementById('stage');
 const panel = document.getElementById('panel');
 const pMain = document.getElementById('p-main');
 const pTime = document.getElementById('p-time');
@@ -86,6 +87,10 @@ async function tapPet() {
 const BUBBLE_TOP = 3;
 const BUBBLE_SPACE = 64;
 const BUBBLE_MAX_H = BUBBLE_SPACE - BUBBLE_TOP - 6; // 顶部 3px + 与角色间隔 6px
+// 气泡实际占的高度上限：再长就截断，否则窗口会被一条长台词撑爆
+const BUBBLE_PAD_MAX = 220;
+const BUBBLE_TEXT_MAX = 220;
+let bubblePad = BUBBLE_SPACE;
 
 function fitBubble() {
   bubble.style.fontSize = '';
@@ -99,20 +104,53 @@ function fitBubble() {
   }
 }
 
+/**
+ * 头顶给气泡留多高。
+ *
+ * 原来是写死的 64px（CSS 的 padding-top）。但长台词缩到 9px 字号仍然放不下，
+ * 气泡是 absolute 定位、白底不透明，多出来的部分直接把角色的头和上半身盖住，
+ * 看起来就是「上半身消失」。所以改成按气泡实际高度动态撑开，
+ * 窗口跟着长高（主进程会同步上移 y，角色在屏幕上不动）。
+ */
+function applyBubblePad() {
+  const shown = bubble.classList.contains('show') && !bubble.classList.contains('hidden');
+  const need = shown
+    ? Math.max(BUBBLE_SPACE, Math.ceil(bubble.offsetHeight) + BUBBLE_TOP + 6)
+    : BUBBLE_SPACE;
+  const pad = Math.min(BUBBLE_PAD_MAX, need);
+  if (pad !== bubblePad) {
+    bubblePad = pad;
+    stage.style.paddingTop = pad + 'px';
+  }
+  return pad;
+}
+
 function say(text, duration) {
   if (!text) return;
-  bubble.textContent = text;
+  // 超长台词截断：完整内容在聊天框和手机上，气泡只做即时提示，
+  // 不截的话一条长回复能把窗口撑到半屏高
+  const raw = String(text);
+  bubble.textContent = raw.length > BUBBLE_TEXT_MAX ? raw.slice(0, BUBBLE_TEXT_MAX) + '…' : raw;
   bubble.classList.remove('hidden');
   void bubble.offsetWidth;
   bubble.classList.add('show');
-  fitBubble(); // 长台词缩字号，保证不压角色头顶
+  fitBubble(); // 长台词缩字号，尽量放进 64px 里
+  applyBubblePad(); // 还是放不下就让窗口长高，绝不许压到角色
+  syncWindowHeight();
   hideBubbleAfter(duration || 2600);
+  // 同步给主进程 → 手机端
+  try {
+    if (window.petAPI && window.petAPI.reportBubble) window.petAPI.reportBubble(raw);
+  } catch (e) {}
 }
 
 function hideBubbleAfter(ms) {
   clearTimeout(bubbleTimer);
   bubbleTimer = setTimeout(() => {
     bubble.classList.remove('show');
+    // 气泡收起后把头顶空间还回去，窗口跟着缩回原高度
+    applyBubblePad();
+    syncWindowHeight();
     setTimeout(() => bubble.classList.add('hidden'), 200);
   }, ms);
 }
@@ -123,11 +161,10 @@ function extendBubble(ms) {
   hideBubbleAfter(ms);
 }
 
+// 跳一下：只播序列帧动作。形变引擎（motion.js）已移除，没有素材就什么都不做，
+// 不再退回「窗口抛物线 + 挤压」那一套。
 function bounce() {
-  img.classList.remove('bounce');
-  void img.offsetWidth;
-  img.classList.add('bounce');
-  setTimeout(() => img.classList.remove('bounce'), 460);
+  if (window.Frames && window.Frames.has('jump')) window.Frames.play('jump', { loop: false });
 }
 
 // 单声道播放：任何时刻只允许一个音频，新的一响，旧的立刻掐断
@@ -308,10 +345,12 @@ function pickLine() {
 
 function react() {
   const now = Date.now();
-  bounce();
+  playRandomAct();
   if (now - lastSayAt > 400) {
     lastSayAt = now;
-    speak(pickLine());
+    // 稍微让一下：气泡出现会改 dock 的 padding、进而让窗口长高，
+    // 和动作启动挤在同一帧时看起来就是「先上下抖一下再开始播」。
+    setTimeout(() => speak(pickLine()), 300);
   }
 }
 
@@ -360,7 +399,7 @@ function syncWindowHeight() {
   const need = Math.ceil(b.bottom) + 3;
   if (need > 40 && Math.abs(need - window.innerHeight) > 3) {
     console.log('SYNC-H need=' + need + ' inner=' + window.innerHeight + ' dockBottom=' + Math.round(b.bottom));
-    window.petAPI.resizeWindow(need);
+    window.petAPI.resizeWindow(need, bubblePad);
     // 主进程有 300ms 防抖，可能把这次请求挡掉：稍后自己再核对一次
     clearTimeout(syncRetryTimer);
     syncRetryTimer = setTimeout(syncWindowHeight, 400);
@@ -410,7 +449,10 @@ async function sendChat() {
   const pending = addChatMsg('pet', '…');
   try {
     const r = await window.petAPI.chatSend(text);
-    pending.textContent = r && r.text ? r.text : '（爱丽丝没有回话）';
+    const reply = r && r.text ? r.text : '（爱丽丝没有回话）';
+    pending.textContent = reply;
+    // 聊天走聊天框、不走气泡，手机端默认看不到，这里单独上报一份
+    if (r && r.text && window.petAPI.reportChatReply) window.petAPI.reportChatReply(r.text);
     bounce();
   } catch (e) {
     pending.textContent = '爱丽丝这边出了点问题，稍后再试试吧。';
@@ -460,10 +502,153 @@ chatInput.addEventListener('keydown', (e) => {
   }
 });
 
+/* ── 自主活动：偶尔走两步、跳一下 ────────────────────────
+ * 克制是关键。桌宠乱跑比不动更烦人，所以：
+ *   - 每次走动不超过 2 秒，间隔 14~30 秒才考虑下一次
+ *   - 有一定概率什么都不做，保持「有自己脾气」的感觉
+ *   - 用户一交互（拖动 / 点击 / 聊天）就静默十几到二十几秒
+ */
+let actTimer = 0;
+let actQuietUntil = 0;
+// 自主活动总开关：默认关闭 —— 用户要求「空闲时不要自己播待机动作，只有点击才动」。
+// 想恢复原来「每 5 分钟自己动一下」，在 pet.config.json 里加 "idleAutoAct": true 即可。
+let idleAutoAct = false;
+
+function actQuiet(ms) {
+  actQuietUntil = Date.now() + (ms || 20000);
+}
+
+let walkStopTimer = 0;
+let peekUrl = '';   // 贴边时显示的「探头」图
+let idleUrl = '';   // 正常待机图
+let snapped = false; // 当前是否吸附在屏幕边缘
+let snapSideLocal = null;
+let peekTimer = 0;
+
+// 吸附到屏幕边缘：换成探头图；取消吸附：换回整身图
+window.petAPI.onSnap(({ side }) => {
+  snapped = !!side;
+  snapSideLocal = side || null;
+  if (!snapped) {
+    img.style.alignSelf = 'center';
+    img.style.setProperty('--m-fx', '1');
+  }
+  if (!window.Frames) return;
+  if (snapped) {
+    window.Frames.stop();
+    if (peekUrl) window.Frames.setIdle(peekUrl);
+    // 吸附右边缘：图靠右，让她的右侧（身体那侧）压到屏幕外，只露出朝左看的脸和上身；
+    // 吸附左边缘：镜像 + 靠左，效果对称
+    img.style.alignSelf = side === 'right' ? 'flex-end' : 'flex-start';
+    img.style.setProperty('--m-fx', side === 'left' ? '-1' : '1');
+  } else if (idleUrl) {
+    window.Frames.setIdle(idleUrl);
+  }
+});
+
+// 吸附状态下鼠标进出可见部分：探出 / 缩回。
+// 缩回要延迟：窗口一移动，鼠标相对位置就变了，会立刻触发 mouseleave，
+// 不延迟就会在「探出/缩回」之间来回抖。
+if (dock) {
+  dock.addEventListener('mouseenter', () => {
+    if (!snapped) return;
+    clearTimeout(peekTimer);
+    window.petAPI.peek(true);
+    // 探出时也保持贴边，不能改回居中 —— 居中会让角色离屏幕边缘空出十几像素
+  });
+  dock.addEventListener('mouseleave', () => {
+    if (!snapped) return;
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(() => {
+      if (!snapped) return;
+      window.petAPI.peek(false);
+      img.style.alignSelf = snapSideLocal === 'right' ? 'flex-end' : 'flex-start';
+    }, 700);
+  });
+}
+
+function actWalk() {
+  if (!window.Frames || !window.Frames.has('walk_right')) return;
+  const dir = Math.random() < 0.5 ? -1 : 1;
+  const ms = 1200 + Math.random() * 1800;
+  const speed = 60 + Math.random() * 30;
+  // 帧里已经自带迈步动作，窗口只负责平移，角色本身不做任何形变
+  window.Frames.play('walk_right', { loop: true, flipX: dir < 0 });
+  window.petAPI.walk({ dir, speed, ms });
+  clearTimeout(walkStopTimer);
+  walkStopTimer = setTimeout(() => {
+    window.petAPI.walk({ stop: true });
+    if (window.Frames) window.Frames.stop();
+  }, ms);
+}
+
+// 待机飘浮：整段播一次就停回静态图（最后一帧就是静态图，接得上没有突变）
+function actIdle() {
+  if (!window.Frames || !window.Frames.has('idle_float')) return;
+  window.Frames.play('idle_float', { loop: false });
+}
+
+function actTick() {
+  actTimer = 0;
+  if (!idleAutoAct) return; // 开关关掉后不再续期，彻底停掉自动动作
+  scheduleAct();
+  if (dragging || chatOpen) return;
+  if (document.visibilityState !== 'visible') return; // 全屏应用时窗口被藏了，别在后台乱跑
+  if (window.Frames && window.Frames.busy) return; // 正在播动作，别打断
+  playRandomAct();
+}
+
+/* 三个动作统一入口：点击和定时都从这里进来，随机挑一个。
+ * - 播放中（含加载中）直接忽略，保证「一个动作播完才能换下一个」。
+ * - 走路要配合窗口平移，否则就是原地滑步。
+ */
+// 走路已移除（用户反馈素材里角色比例仍不对，2026-11-26）。
+// 素材 assets/anim/walk_right 保留着，以后修好再把它加回这个数组即可。
+const RANDOM_ACTS = ['idle_float', 'jump'];
+async function playRandomAct() {
+  if (!window.Frames) return false;
+  if (window.Frames.busy) return false;
+  // 吸附在屏幕边缘时不要播动作：那时只有探头图贴着边，播全身动作会把布局撑坏
+  if (snapped) return false;
+  const pool = RANDOM_ACTS.filter((n) => window.Frames.has(n));
+  // 没有可用素材就什么都不播：形变引擎已移除，不再用挤压/抛物线兜底
+  if (!pool.length) return false;
+  const name = pool[Math.floor(Math.random() * pool.length)];
+  if (name === 'walk_right') {
+    // 方向在渲染层定：这里能读到窗口位置，贴边就反着走，避免原地空走 + 朝向和移动方向打架
+    const sw = (window.screen && window.screen.availWidth) || 1920;
+    let dir = Math.random() < 0.5 ? -1 : 1;
+    if (dir > 0 && window.screenX + window.innerWidth > sw - 24) dir = -1;
+    if (dir < 0 && window.screenX < 24) dir = 1;
+    const ms = 1000 + Math.random() * 900;  // 1.0~1.9 秒
+    const speed = 45 + Math.random() * 20;  // 45~65 px/s，一次最多横移约 120px
+    // 时长交给播放器自己管（maxMs）。之前用外部 setTimeout，一旦撞到屏幕边
+    // 主进程提前把窗口停住、停止通知又没走到渲染层，帧就会一直循环下去。
+    // 必须先等帧加载完再让窗口动：play() 第一次要解码 62 张图（约几百毫秒），
+    // 而窗口平移是立即生效的，不等就会「先横向滑一段待机图，然后才开始播走路帧」。
+    await window.Frames.play('walk_right', { loop: true, flipX: dir < 0, maxMs: ms });
+    window.petAPI.walk({ dir, speed, ms });
+    clearTimeout(walkStopTimer);
+    walkStopTimer = setTimeout(() => {
+      window.petAPI.walk({ stop: true });
+    }, ms);
+    return true;
+  }
+  window.Frames.play(name, { loop: false });
+  return true;
+}
+
+function scheduleAct() {
+  if (!idleAutoAct) return; // 未开启自主活动就永远不排期
+  if (actTimer) clearTimeout(actTimer);
+  // 五分钟一次（±30 秒浮动）。之前是 14~30 秒，太频繁，一直在动反而烦人。
+  actTimer = setTimeout(actTick, 300000 + Math.random() * 60000 - 30000);
+}
+
 /* ── 初始化 ───────────────────────────────────────────── */
 
 async function init() {
-  const { config, image, sound } = await window.petAPI.init();
+  const { config, image, sound, anims, peek } = await window.petAPI.init();
   lines = Array.isArray(config.lines) ? config.lines : [];
   doneLines = Array.isArray(config.doneLines) ? config.doneLines : [];
   if (config && config.chat && config.chat.greeting) chatGreeting = String(config.chat.greeting);
@@ -473,15 +658,21 @@ async function init() {
   }
   if (typeof config.soundVolume === 'number') soundVolume = Math.max(0, Math.min(1, config.soundVolume));
   if (typeof config.panelHideMs === 'number') panelHideMs = config.panelHideMs;
+  idleAutoAct = !!(config && config.idleAutoAct === true);
   if (image && image.url) {
     img.src = image.url;
   }
+  // 序列帧播放器初始化：记录待机图（动作播完要回到这张）
+  if (window.Frames) window.Frames.init(image && image.url, anims);
+  peekUrl = (peek && String(peek)) || '';
+  idleUrl = (image && image.url) || '';
   console.log('LINES ' + lines.length + '/' + doneLines.length);
   try {
     renderProgress(await window.petAPI.progress());
   } catch (e) {}
   setTimeout(reportHotRect, 60);
   setTimeout(() => speak(pickLine(), { duration: 4200 }), 1500);
+  scheduleAct(); // 自主活动调度（idleAutoAct 为 false 时内部直接返回，不会排期）
 }
 
 window.petAPI.onNotify(({ text, tone, sound, volume, strict, thenLine }) =>
@@ -490,6 +681,12 @@ window.petAPI.onNotify(({ text, tone, sound, volume, strict, thenLine }) =>
 
 // 主进程每 30 秒推一次（跨天时等级/陪伴时间要跟着变）
 window.petAPI.onProgress((d) => renderProgress(d));
+
+// 走到屏幕边被自动停住：把动画状态收回来，否则会原地一直颠簸 / 一直播走行帧
+window.petAPI.onWalkEnd(() => {
+  if (window.Frames && window.Frames.playing) window.Frames.stop();
+  clearTimeout(walkStopTimer);
+});
 
 // 托盘菜单"打开聊天框"
 window.petAPI.onChatOpen(() => openChat());
@@ -534,16 +731,24 @@ window.petAPI.onHoverRegion((hot) => {
   }
 });
 
-window.petAPI.onReload(({ config, image, sound }) => {
+window.petAPI.onReload(({ config, image, sound, anims }) => {
   if (config && Array.isArray(config.lines)) lines = config.lines;
   if (config && Array.isArray(config.doneLines)) doneLines = config.doneLines;
   if (config && config.chat && config.chat.greeting) chatGreeting = String(config.chat.greeting);
+  if (window.Frames && anims) window.Frames.setAnims(anims);
   if (sound && sound.url) {
     defaultSound = sound;
     console.log('SOUND-SRC ' + sound.file);
   }
   if (config && typeof config.soundVolume === 'number') {
     soundVolume = Math.max(0, Math.min(1, config.soundVolume));
+  }
+  if (config) {
+    idleAutoAct = config.idleAutoAct === true;
+    if (!idleAutoAct && actTimer) {
+      clearTimeout(actTimer);
+      actTimer = 0;
+    }
   }
   if (image && image.url) {
     img.src = image.url;
@@ -591,19 +796,24 @@ function fixPetSize() {
   const natW = img.naturalWidth;
   const natH = img.naturalHeight;
   if (!natW || !natH) return;
+  // 以身高为准，超宽才按宽度缩。必须和 frames.js 的 applySize 一致，
+  // 否则切动作时会突然大一圈（跳跃帧画幅比待机宽）。
   const availW = Math.max(80, dock.clientWidth * 0.96);
-  let w = Math.min(natW, availW);
-  let h = Math.round((w * natH) / natW);
   const maxH = 240;
-  if (h > maxH) {
-    h = maxH;
-    w = Math.round((h * natW) / natH);
+  let h = maxH;
+  let w = Math.round((h * natW) / natH);
+  if (w > availW) {
+    w = Math.round(availW);
+    h = Math.round((w * natH) / natW);
   }
   img.style.width = w + 'px';
   img.style.height = h + 'px';
 }
 
 img.addEventListener('load', () => {
+  // 播放序列帧时每换一帧都会触发 load，尺寸和热区由 frames.js 统一管，
+  // 这里再算一遍会每帧上报热区、白烧 CPU
+  if (window.Frames && window.Frames.busy) return; // 加载中/播放中都不做布局计算，否则窗口会跟着 resize 一下（看起来就是上下抖）
   console.log('IMG-LOADED ' + img.naturalWidth + 'x' + img.naturalHeight + ' src=' + img.src.slice(-30));
   fixPetSize();
   reportHotRect();
@@ -650,6 +860,8 @@ window.addEventListener('mousedown', (e) => {
   movedFar = false;
   startScreenX = e.screenX;
   startScreenY = e.screenY;
+  // 用户上手了，正在播的动作立刻让位（否则会一边播走路一边被拖）
+  if (window.Frames && window.Frames.playing) window.Frames.stop();
   hoverState = true;
   window.petAPI.setHover(true);
   if (!pressOnPanel) img.classList.add('dragging');
@@ -661,7 +873,9 @@ window.addEventListener('mouseup', () => {
   if (!dragging) return;
   dragging = false;
   img.classList.remove('dragging');
-  window.petAPI.dragEnd();
+  window.petAPI.dragEnd(movedFar);
+  // 松手就是站定：形变引擎已移除，不再补落地回弹，也不会上下弹
+  actQuiet(25000); // 刚被摆弄过，别马上又自己溜达
   if (movedFar) return;
 
   if (pressOnPanel) {
@@ -672,6 +886,7 @@ window.addEventListener('mouseup', () => {
   // 左键点角色：记好感 + 说话（信息栏改为悬停显现，与对话框一致）
   tapPet();
   react();
+  actQuiet(15000);
 });
 
 window.addEventListener('contextmenu', (e) => {

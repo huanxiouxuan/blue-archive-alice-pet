@@ -168,6 +168,77 @@ async function loadBalance() {
   }
 }
 
+/* ── 今日花费 ──────────────────────────────────────────
+ * 数据来自本机记账（.pet-usage.json），不是服务端账单：
+ * 各家都没有「今日消费」接口，这里按「响应里的 token 数 × 单价」累加，
+ * 所以标题上带「估算」徽章，副标题也要说清口径 —— 别让人拿它去对发票。
+ * ─────────────────────────────────────────────────────── */
+
+/** 花费的显示精度。一次轻量对话可能只有 ¥0.003，四舍五入到分就永远是 0.00。 */
+function fmtCost(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return '0.00';
+  if (v < 1) return v.toFixed(4);
+  if (v < 100) return v.toFixed(2);
+  return Math.round(v).toLocaleString('en-US');
+}
+
+/** token 数过万就折成 k，否则副标题那一行会撑得很长。 */
+function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 10000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+  return String(v);
+}
+
+function renderUsage(u) {
+  const main = $('usageMain');
+  const sub = $('usageSub');
+
+  main.className = 'usage-main';
+  sub.className = 'usage-sub';
+
+  if (!u || u.ok !== true) {
+    main.className = 'usage-main dim';
+    main.textContent = '统计不了';
+    sub.textContent = (u && u.error) || '本机记账文件读不出来。';
+    return;
+  }
+
+  main.textContent = '';
+  const unit = document.createElement('span');
+  unit.className = 'unit';
+  unit.textContent = '¥';
+  main.appendChild(unit);
+  main.appendChild(document.createTextNode(fmtCost(u.cost)));
+
+  if (!u.calls) {
+    sub.textContent = '今天还没有调用过模型。聊天、联网搜索、点「测试连接」都会记在这里。';
+    return;
+  }
+
+  const lines = [
+    `今天 ${u.calls} 次调用 · ${fmtTokens(u.totalTokens)} tokens` +
+    `（输入 ${fmtTokens(u.promptTokens)} / 输出 ${fmtTokens(u.completionTokens)}）`
+  ];
+  const names = (u.models || []).map((m) => m.model);
+  if (names.length) lines.push('模型 ' + names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : ''));
+
+  // 有模型查不到单价时，花费是偏低的 —— 必须讲明白，否则用户会以为真只花了这点
+  if (u.unpriced && u.unpriced.length) {
+    sub.className = 'usage-sub warn';
+    lines.push(`${u.unpriced.join('、')} 没有单价，只计了 token，上面的花费偏低。可在 pet.config.json 的 llm.prices 里补。`);
+  }
+  sub.textContent = lines.join('；');
+}
+
+async function loadUsage() {
+  try {
+    renderUsage(await api.usage());
+  } catch (e) {
+    renderUsage({ ok: false, error: String((e && e.message) || e) });
+  }
+}
+
 /* ── 权限模式 ──────────────────────────────────────────
  * 进程的令牌在创建时就定死了，改不了，所以"切换权限"只能是
  * 「杀掉自己，用另一个权限重新启动」。主进程那边负责真正的重启，
@@ -274,6 +345,7 @@ function bind() {
   $('btnClose').addEventListener('click', () => api.close());
 
   $('btnBalance').addEventListener('click', () => loadBalance());
+  $('btnUsage').addEventListener('click', () => loadUsage());
 
   $('btnAdminOn').addEventListener('click', () => switchPerm('admin'));
   $('btnAdminOff').addEventListener('click', () => switchPerm('normal'));
@@ -300,6 +372,8 @@ function bind() {
       setStatus('测试出错：' + String((e && e.message) || e), 'err');
     } finally {
       $('btnTest').disabled = false;
+      // 测试也是一次真花钱的调用，跑完把今日花费刷一下（顺手验证记账通了）
+      loadUsage();
     }
   });
 
@@ -333,8 +407,14 @@ function bind() {
       // 已经有 key 就直接查一次：余额接口不花 token，用户要这个功能就是图"打开就看见"。
       // 查失败也不吵他 —— 结果只落在额度卡片里，不动底部状态行。
       if (cfg && cfg.apiKey) loadBalance();
+      // 今日花费是本机文件，瞬时返回，直接显示，不用等余额
+      loadUsage();
     })
     .catch((e) => setStatus('读不到配置：' + e.message, 'err'));
+
+  // 开着窗口的这段时间里，宠物主窗口照样能聊天 —— 那边每花一笔，
+  // 这边隔几秒刷一次才看得出数在动。15 秒足够，读本地文件不心疼。
+  setInterval(loadUsage, 15000);
 
   api.privilege()
     .then(renderPerm)

@@ -14,6 +14,11 @@
 
 'use strict';
 
+// 记账：每一次真实调用都在这里落一次（见 _chatOnce 里的说明）。
+// 放这儿而不是放调用方，是因为"调用方记得记"这件事一定会漏 ——
+// agent 的工具循环、设置页的测试按钮、以后新加的入口，各有各的写法。
+const usage = require('./usage');
+
 const DEFAULT_TIMEOUT_MS = 60000;
 const DEFAULT_MAX_RETRIES = 2;
 const MAX_ERR_BODY = 400;
@@ -114,7 +119,8 @@ function parseRetryAfter(v) {
 
 class OpenAICompatClient {
   /**
-   * @param {{apiKey:string, baseUrl:string, model:string, thinking?:boolean, timeoutMs?:number, maxRetries?:number}} cfg
+   * @param {{apiKey:string, baseUrl:string, model:string, thinking?:boolean, timeoutMs?:number, maxRetries?:number, prices?:object}} cfg
+   *   prices 是自定义单价表（元/百万 token），透传给记账用；见 usage.js
    */
   constructor(cfg) {
     const c = cfg || {};
@@ -122,6 +128,7 @@ class OpenAICompatClient {
     this.baseUrl = normalizeBaseUrl(c.baseUrl);
     this.model = String(c.model || 'deepseek-flash').trim();
     this.thinking = !!c.thinking;
+    this.prices = (c.prices && typeof c.prices === 'object') ? c.prices : null;
     this.timeoutMs = Number(c.timeoutMs) > 0 ? Number(c.timeoutMs) : DEFAULT_TIMEOUT_MS;
     this.maxRetries = Number.isFinite(Number(c.maxRetries)) ? Math.max(0, Number(c.maxRetries)) : DEFAULT_MAX_RETRIES;
   }
@@ -227,7 +234,21 @@ class OpenAICompatClient {
       } catch (e) {
         throw new LLMError('响应不是合法 JSON：' + String(raw).slice(0, 200), 'bad_response');
       }
-      return this._parse(data, Date.now() - started);
+      const parsed = this._parse(data, Date.now() - started);
+      /* ★ 记账点：**只有走到这里才算一次真实花钱的调用**。
+       *   放在 _chatOnce 而不是 chat() 的外面，是因为 chat() 自带重试 ——
+       *   每一次重试都是服务端真收的钱，记在最内层才一笔不漏。
+       *   （放在 chat() 外层的话，重试 2 次的调用只会记 1 次，账会少一半。）
+       * ★ 记账失败绝不影响聊天：try 住，宁可贵不了，也不能让用户发不出消息。 */
+      try {
+        usage.record({
+          model: parsed.model,
+          promptTokens: parsed.usage.promptTokens,
+          completionTokens: parsed.usage.completionTokens,
+          cfg: { prices: this.prices }
+        });
+      } catch (e) { /* 记账是旁路，坏了就当没这功能 */ }
+      return parsed;
     } catch (e) {
       throw ensureLLMError(e);
     } finally {
@@ -275,6 +296,10 @@ class OpenAICompatClient {
 
   /**
    * 流式调用：逐块产出正文增量。
+   *
+   * ★ 这里**不记账**：非流式的 _chatOnce 才记（见那里的说明）。
+   *   流式的 token 数藏在最后的 usage 帧里，各家放的位置还不一样，
+   *   而本项目目前没有任何地方用流式 —— 真要用了，先把这块补上。
    *
    * ★ 为什么超时不能只覆盖「拿到响应头」：
    *   非流式请求的响应头是在**模型生成完之后**才回来的，所以 header 级超时

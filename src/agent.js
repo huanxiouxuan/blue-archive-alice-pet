@@ -34,6 +34,7 @@ const path = require('path');
 const llm = require('./llm');
 const tools = require('./tools');
 const { normalizeApps } = require('./capabilities');
+const { intentDirection, CLOSE_RE } = require('./text-intent');
 
 /* ══════════════════════ 一、时间与白名单应用 ══════════════════════ */
 
@@ -78,17 +79,66 @@ function matchApp(text, apps) {
   return null;
 }
 
+/* 「关闭 X」→ 要关哪些进程。本地快速通道用，能秒出确认框、不花一个 token。
+ *
+ * 两条来源（都不猜）：
+ *   closeTargets  配置里的映射：「边狱巴士」→ AALC.exe。用户口中的名字和进程名
+ *                 往往毫无关系（标题写"边狱巴士"，进程叫 aalc.exe），必须有这一层
+ *   apps          程序表自带 exe：「关闭记事本」→ notepad.exe
+ * 两处都找不到就返回 null，交给模型去列进程 —— 宁可多花一秒，也不要猜错进程名。
+ */
+function parseCloseTarget(text, apps, closeTargets) {
+  const t = String(text || '').toLowerCase();
+  if (!t) return null;
+  let best = null;
+  const consider = (words, action, label) => {
+    for (const w of (Array.isArray(words) ? words : [])) {
+      const k = String(w).trim().toLowerCase();
+      if (k && t.indexOf(k) >= 0 && (!best || k.length > best.len)) best = { len: k.length, action, label };
+    }
+  };
+
+  for (const c of (Array.isArray(closeTargets) ? closeTargets : [])) {
+    if (!c) continue;
+    const names = (Array.isArray(c.names) ? c.names : [c.names])
+      .map((s) => String(s == null ? '' : s).trim())
+      .filter(Boolean);
+    if (!names.length) continue;
+    const label = String(c.name || c.key || names[0]);
+    consider(c.words, { type: 'close-app', names, reason: '老师直接要求的' }, label);
+  }
+
+  for (const a of toAppList(apps)) {
+    const exe = String(a.exe || '').trim();
+    if (!exe) continue;
+    const base = path.basename(exe.replace(/"/g, ''));
+    if (!base) continue;
+    consider(a.words, { type: 'close-app', names: [base], reason: '老师直接要求的' }, a.name || a.key);
+  }
+
+  return best ? best.action : null;
+}
+
 /* 把一句话解析成意图。返回 { action } 或 { query }（query 交给后面几层）。
- * apps 可选：传了就用配置里的程序表，让"打开UU加速器"这种也能本地秒开（不走模型）。 */
-function parseIntent(text, apps) {
+ * apps 可选：传了就用配置里的程序表，让"打开UU加速器"这种也能本地秒开（不走模型）。
+ * closeTargets 可选：配置里的「名字 → 进程名」，让"关闭边狱巴士"本地就能弹确认框。 */
+function parseIntent(text, apps, closeTargets) {
   const t = String(text || '').trim();
   if (!t) return { query: 'empty' };
-  // ★ 否定的句子不本地执行：「别打开记事本」按"打开+记事本"会命中，
-  //   然后真的把记事本开出来 —— 这类误触发比"没反应"糟得多。
-  //   交给模型（它懂否定），没配 key 时走兜底话术，反正不能瞎执行。
-  //   只匹配「否定词 + 动词」这个组合，不能只搜"别"字：
-  //   "识别""区别""特别""别的"里都有"别"，单搜会大面积误伤。
-  if (/(别|不要|不用|甭|不必|没必要)\s*(打开|开一下|开|启动|运行|执行|跑)/.test(t)) return { query: t };
+  // ★ 否定的、或者方向是"让它停下"的句子不按"打开"执行：
+  //   「别打开记事本」按"打开+记事本"会命中，「关闭边狱巴士」按子串会命中"边狱巴士"，
+  //   然后真的把程序开出来 —— 这类误触发比"没反应"糟得多。
+  //   判定统一在 text-intent.js：别在这里另写一份正则，两处判断一定会走偏。
+  const dir = intentDirection(t);
+  if (dir === 'stop' || dir === 'mixed') {
+    // 「关闭 X」是明确要关；「别打开 X」只是不想开，绝不能反过来去关它。
+    // mixed（"关掉再打开"）本地只关不开会让人莫名其妙，整个交给模型分两步做。
+    if (dir === 'stop' && CLOSE_RE.test(t)) {
+      const close = parseCloseTarget(t, apps, closeTargets);
+      if (close) return { action: close };
+    }
+    return { query: t };
+  }
   const lower = t.toLowerCase();
 
   // 1) 脚本：运行/执行脚本 xxx（默认关闭，见 pet.config.json 的 chat.allowScripts）
@@ -218,6 +268,7 @@ const QUERIES = [
       '爱丽丝现在会这些：\n' +
       '· 打开应用：记事本、计算器、画图、任务管理器、控制面板、系统信息……\n' +
       '· 搜东西 / 开网页：说"搜索 量子力学"或"打开 baidu.com"\n' +
+      '· 关程序：说"关闭边狱巴士"，爱丽丝会列出真要关的进程让老师点确认\n' +
       '· 管校园网：问"网络怎么样"，或说"登录校园网"\n' +
       '· 管自己："隐藏""回来""回到右下角"\n' +
       '· 跑脚本：说"运行脚本 xxx.js"（要在配置里打开 chat.allowScripts）\n' +
@@ -235,6 +286,11 @@ function composeActionReply(intent, result) {
   const say = intent.say;
   if (say && (!result || result.ok !== false)) return say;
   if (!result || result.ok === false) {
+    // 关程序改成"在聊天里问一句"了：清单由 capabilities 生成，
+    // 这里返回空串，交给 main 的 chat:send 原样附上（模型转述会漏掉 PID）
+    if (result && result.pending) return '';
+    // 用户自己在聊天里回了「不用」 —— 这不是失败，别当成错误汇报给用户看
+    if (a.type === 'close-app' && result && result.canceled) return '好的，那爱丽丝就不动了。';
     const why = (result && result.reason) || '没做成';
     if (a.type === 'script') {
       return `脚本没跑成：${why}。要在 pet.config.json 里把 chat.allowScripts 改成 true，并把脚本放进 scripts/ 文件夹。`;
@@ -247,6 +303,12 @@ function composeActionReply(intent, result) {
       return `已经帮老师打开${(result && result.name) || appName(a.target)}了。`;
     case 'open-url':
       return `已经帮老师打开网页了。`;
+    case 'close-app': {
+      const closed = (result && result.closed) || [];
+      if (!closed.length) return '已经处理完了。';
+      const label = closed.map((p) => (p.title ? `${p.name}（${p.title.slice(0, 16)}）` : p.name));
+      return `已经关掉 ${label.join('、')} 了。`;
+    }
     case 'pet':
       if (a.cmd === 'hide') return '好，爱丽丝先躲起来，需要的时候说"出来"。';
       if (a.cmd === 'show') return '爱丽丝回来啦！';
@@ -305,18 +367,26 @@ function normalizePresets(raw) {
   return out;
 }
 
-/** 一句话命中哪个预设 —— 和 scripts.match 一样取**最长触发词**，最具体的优先。 */
+/** 一句话命中哪个预设 —— 和 scripts.match 一样取**最长触发词**，最具体的优先。
+ *
+ * ★ 同样要过方向这一关：preset 里的 app/script 是有副作用的，
+ *   "关闭UU加速器" 含子串 "uu加速器"，原来会被当成"打开UU加速器"执行。
+ *   kind==='say' 只是回一句话，没有副作用，不拦。
+ */
 function matchPreset(text, presets) {
   const t = String(text || '').replace(/\s+/g, '').toLowerCase();
   if (!t || !presets || !presets.length) return null;
+  const dir = intentDirection(t);
   let best = null;
   for (const p of presets) {
     for (const trig of p.triggers) {
       const k = trig.replace(/\s+/g, '').toLowerCase();
-      if (k && t.indexOf(k) >= 0 && (!best || k.length > best.len)) best = { preset: p, len: k.length };
+      if (k && t.indexOf(k) >= 0 && (!best || k.length > best.len)) best = { preset: p, len: k.length, key: k };
     }
   }
-  return best ? best.preset : null;
+  if (!best) return null;
+  if ((dir === 'stop' || dir === 'mixed') && best.preset.kind !== 'say' && !CLOSE_RE.test(best.key)) return null;
+  return best.preset;
 }
 
 /** 执行一个预设，返回要说的话。任何失败都变成一句人话，不抛。 */
@@ -364,6 +434,9 @@ const SYSTEM_PROMPT = [
   '',
   '做事：',
   '- 老师让你开程序、开网页、连校园网、跑脚本、或者动你自己的位置，就直接调用工具做完，然后用一句话告诉他结果',
+  '- 关程序要稳：先用 list_processes 找到真正在跑的那个，再关；名字对不上就先问老师是哪个，绝不猜、不凑',
+  '- 每次关闭都会弹一个确认框，老师点了「关闭这些程序」才算数。返回说取消了就是没关，不要追问第二遍，也不要改口说已经关了',
+  '- 只关老师点名的那一个，不要顺手清理别的；系统进程、杀毒软件、你自己都会被拒绝，遇到拒绝就如实说',
   '- 做完不要复述工具返回的原始内容，也不要解释"我调用了某个工具"',
   '- 没做成要说清卡在哪，不要假装成功',
   '',
@@ -771,7 +844,8 @@ async function handleMessage(text, ctx) {
 
   /* ③ 明确指令：本地做，零延迟、零成本、不会被模型理解偏 */
   const apps = normalizeApps((c.config && c.config.apps) || []);
-  const intent = parseIntent(t, apps);
+  const closeTargets = (c.config && c.config.closeTargets) || [];
+  const intent = parseIntent(t, apps, closeTargets);
   if (intent.action) {
     if (typeof c.runAction !== 'function') {
       return { text: '这个爱丽丝还做不到（动作执行没接上）。' };

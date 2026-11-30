@@ -21,9 +21,11 @@ pet.config.json
 桌面宠物记忆/
 
 # ── 本机特有，不属于本项目 ──
-# scripts/  是用户自己的脚本，只在本地
+# scripts/ 里只发 hello 示例；自己加的脚本（limbus.py 之类）留在本地
+scripts/*
+!scripts/hello.js
+!scripts/registry.json
 # netlogin/ 是校园网登录，与本机账号强绑定
-scripts/
 netlogin/
 
 # 第三方参考实现（codeloom 是另一个项目，不随本仓库分发）

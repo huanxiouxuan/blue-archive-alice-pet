@@ -6,6 +6,8 @@
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
+const procs = require('./procs');
+const { answerOf } = require('./text-intent');
 
 /* 内置程序表：配置里没写 apps 时用这一份（老配置不会因为缺这一段就打不开记事本）
  * 用户可以在 pet.config.json 的 apps 段追加自己的程序，例如：
@@ -65,6 +67,45 @@ function resolveExe(raw) {
   return { path: exe };
 }
 
+/* ── 关闭程序的「对话式确认」 ──────────────────────────────────
+ * 原来是弹原生确认框（dialog.showMessageBox）让老师点「关闭这些程序」。
+ * 但老师主要用手机远程操作：框弹在电脑屏幕上，手机上什么都看不到，等于关不了。
+ * 现在改成：把**实际匹配到的进程**写进一句聊天回复发出去
+ * （聊天回复会自动推到手机端），老师回一句「关闭」才算数。
+ *
+ * ★ 安全前提一条都不能少，改这里之前先读完：
+ *   1. 必须有一句明确的肯定回复（text-intent.answerOf），其余一律当不关；
+ *   2. 不提供"记住选择 / 下次别再问"；
+ *   3. 询问 3 分钟没回就作废 —— 半小时之后回一句"好"不该关掉当时的程序；
+ *   4. 真正动手前重新核对 PID 与进程名：这期间程序可能自己退了，
+ *      PID 也可能被系统复用给别的进程（关错东西是最坏的结果）。
+ */
+const PENDING_TTL = 3 * 60 * 1000;
+
+function buildCloseAsk(targets, extra) {
+  const list = Array.isArray(targets) ? targets : [];
+  const e = extra || {};
+  const rows = list.map((p) => {
+    const title = p.title ? `「${String(p.title).slice(0, 30)}」` : '';
+    return `· ${p.name}${title}  PID ${p.pid}`;
+  });
+  const notes = [];
+  if (e.reason) notes.push(`理由：${e.reason}`);
+  notes.push('强制结束会丢失这些程序里没保存的内容。');
+  if (Array.isArray(e.softWarn) && e.softWarn.length) {
+    notes.push(`${e.softWarn.join('、')} 关掉后桌面和任务栏会消失几秒，Windows 一般会自动恢复。`);
+  }
+  if (Array.isArray(e.refused) && e.refused.length) {
+    notes.push('不会动：' + e.refused.map((r) => `${r.name}（${r.why}）`).join('、'));
+  }
+  return [
+    `老师，要关掉这 ${list.length} 个吗？`,
+    ...rows,
+    ...notes,
+    '回「关闭」就动手；回「不用」就取消（3 分钟内有效）。'
+  ].join('\n');
+}
+
 function createCapabilities(deps) {
   const {
     ROOT,
@@ -75,6 +116,9 @@ function createCapabilities(deps) {
     resetPosition,
     dbg
   } = deps;
+
+  /* 待确认的关闭请求（同一时刻只留一个，新的覆盖旧的） */
+  let pending = null;
 
   function getApps() {
     let cfg = {};
@@ -144,6 +188,52 @@ function createCapabilities(deps) {
       });
     }
 
+    /* 关闭程序：**永远先问人**，而且是在聊天里问（手机端也看得到）。
+     * ★ 顺序：列进程 → 解析目标 → 把清单发成一句聊天询问 → 等老师回话 → 杀 → 复核。
+     *   询问里列的是**实际匹配到的进程**（进程名 + 窗口标题 + PID），不是用户嘴里说的
+     *   那个词 —— 说"关掉巴士"可能命中 3 个 aalc 相关进程，老师必须看到自己到底同意了关什么。
+     * ★ 拒绝名单在 procs.js（系统核心 / 桌面环境 / 宠物自己），这里不重复判断。
+     * ★ 这里只是"问"，不动手；真正的关闭在 answerPending()，由 chat:send 拦下一句回复触发。
+     */
+    if (action.type === 'close-app') {
+      const names = []
+        .concat(Array.isArray(action.names) ? action.names : [action.names])
+        .concat(action.keyword ? [action.keyword] : [])
+        .map((s) => String(s == null ? '' : s).trim())
+        .filter(Boolean);
+      const pids = (Array.isArray(action.pids) ? action.pids : [action.pids])
+        .map((n) => Number(n))
+        .filter((n) => n > 0);
+      if (!names.length && !pids.length) return { ok: false, reason: '没说要关哪个程序' };
+
+      // ★ 这里必须 fresh：3 秒缓存是给"模型问两遍"省时间的，
+      //   但关程序前拿到的是过期列表 = 刚启动的进程找不到、已经退出的还在列。
+      const listed = await procs.listProcesses(true);
+      if (!listed.ok) return { ok: false, reason: listed.reason };
+
+      const resolved = procs.resolveTargets(listed.procs, { names, pids }, { protectPids: [process.pid] });
+      if (!resolved.targets.length) {
+        const parts = [];
+        if (resolved.missing.length) parts.push(`${resolved.missing.join('、')} 现在没有在运行`);
+        for (const r of resolved.refused) parts.push(`${r.name} 不能关：${r.why}`);
+        return { ok: false, reason: parts.join('；') || '没找到对应的程序' };
+      }
+
+      const extra = {
+        reason: String(action.reason || '').trim(),
+        refused: resolved.refused,
+        missing: resolved.missing,
+        softWarn: resolved.targets
+          .filter((p) => procs.SOFT_WARN.has(procs.stripExe(p.name)))
+          .map((p) => p.name)
+      };
+      const ask = buildCloseAsk(resolved.targets, extra);
+      pending = { targets: resolved.targets, ask, at: Date.now() };
+      dbg && dbg('CLOSE-ASK', `targets=${resolved.targets.map((p) => p.pid).join(',')}`);
+      // 没有 ok：这时候还没关任何东西，上层把 ask 原样发进聊天等回复
+      return { ok: false, pending: true, ask, ids: resolved.targets.map((p) => p.pid) };
+    }
+
     /* 打开网页（只允许 http/https） */
     if (action.type === 'open-url') {
       const url = String(action.url || '');
@@ -179,7 +269,7 @@ function createCapabilities(deps) {
       return { ok: false, reason: '未知的宠物指令' };
     }
 
-    /* 校园网：登录逻辑是独立脚本（netlogin/），这里只负责把它叫起来 */
+    /* 校园网：登录逻辑是独立脚本（脚本/netlogin/），这里只负责把它叫起来 */
     if (action.type === 'net') {
       if (action.cmd === 'login') {
         if (!runNetLogin) return { ok: false, reason: '没有接入校园网登录脚本' };
@@ -220,8 +310,81 @@ function createCapabilities(deps) {
     return { ok: false, reason: '未知动作' };
   }
 
+  /* ── 待确认的关闭请求：上面问过了，这里处理老师那一句回复 ──────────
+   * 返回 null = 这句不是回答（没待确认 / 或者是别的正事），调用方照常往下走；
+   * 返回 { text } = 已经处理完（关了 / 取消了 / 过期了），直接把这句当聊天回复。
+   * ★ 任何情况都必须先清掉 pending：留着它会让后面一句无关的话被当成"同意"。
+   */
+  async function answerPending(text) {
+    if (!pending) return null;
+    const p = pending;
+    pending = null;
+
+    if (Date.now() - p.at > PENDING_TTL) {
+      dbg && dbg('CLOSE-EXPIRE', p.targets.map((x) => x.pid).join(','));
+      return { text: `上一条关闭请求已经过期啦（超过 ${Math.round(PENDING_TTL / 60000)} 分钟），爱丽丝没有动手。要关的话再跟爱丽丝说一次～` };
+    }
+
+    const ans = answerOf(text);
+    if (!ans) {
+      // 老师说的是别的事：不关，也不追问，把这句交回正常流程
+      dbg && dbg('CLOSE-DROP', String(text || '').slice(0, 40));
+      return null;
+    }
+    if (ans === 'no') {
+      dbg && dbg('CLOSE-CANCEL', p.targets.map((x) => x.pid).join(','));
+      return { text: '好的，那爱丽丝就不动了。' };
+    }
+
+    // 动手前重新核对：程序可能自己退了，PID 也可能被系统复用给了别的进程
+    const fresh = await procs.listProcesses(true);
+    if (!fresh.ok) {
+      return { text: `爱丽丝没能核对进程列表（${fresh.reason}），为了安全先不动了。` };
+    }
+    const byPid = new Map(fresh.procs.map((q) => [q.pid, q]));
+    const still = [];
+    const gone = [];
+    for (const t of p.targets) {
+      const now = byPid.get(t.pid);
+      if (!now || procs.stripExe(now.name).toLowerCase() !== procs.stripExe(t.name).toLowerCase()) {
+        gone.push(t);
+        continue;
+      }
+      still.push(now);
+    }
+    if (!still.length) {
+      return { text: '老师，那几个程序在这段时间里已经自己关了，爱丽丝什么都没动。' };
+    }
+
+    const r = await procs.killAndVerify(still.map((q) => q.pid), { known: still });
+    dbg && dbg('CLOSE-RESULT', JSON.stringify({ killed: r.killed.map((q) => q.pid), alive: r.alive.map((q) => q.pid) }));
+    const label = (q) => (q.title ? `${q.name}（${String(q.title).slice(0, 16)}）` : q.name);
+    const tail = gone.length ? `\n有 ${gone.length} 个在确认这段时间里已经自己退出了，没动它们。` : '';
+
+    if (r.ok) return { text: `已经关掉 ${r.killed.map(label).join('、')} 了。${tail}` };
+    const closedPart = r.killed.length ? `关掉了 ${r.killed.map(label).join('、')}，但` : '';
+    return {
+      text: closedPart + (r.alive.length
+        ? `${r.alive.length} 个没关掉（${r.alive.map((q) => `${q.name}(${q.pid})`).join('、')}），可能需要更高权限。`
+        : (r.reason || '没关掉。')) + tail
+    };
+  }
+
+  // 本轮刚发出去的那句询问：聊天回复里要带原文（手机端只看得见聊天）
+  function pendingAsk() {
+    return pending ? pending.ask : '';
+  }
+
+  function pendingInfo() {
+    return pending ? { ids: pending.targets.map((q) => q.pid), age: Date.now() - pending.at } : null;
+  }
+
+  function clearPending() {
+    pending = null;
+  }
+
   // getApps 暴露出去：菜单/设置窗口要展示程序列表，别各自再读一遍配置
-  return { run, getApps };
+  return { run, getApps, answerPending, pendingAsk, pendingInfo, clearPending };
 }
 
-module.exports = { createCapabilities, normalizeApps, resolveExe, DEFAULT_APPS };
+module.exports = { createCapabilities, normalizeApps, resolveExe, DEFAULT_APPS, buildCloseAsk };

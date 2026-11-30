@@ -324,6 +324,107 @@ registerTool({
 });
 
 registerTool({
+  name: 'list_processes',
+  description:
+    '列出当前正在运行的程序（进程名、窗口标题、PID、占用内存）。' +
+    '用户要你关闭某个程序时**先用它**找到准确的目标：用户说的往往是窗口标题里的中文（"边狱巴士"），' +
+    '而进程名是 aalc.exe 这种，直接猜名字很容易关错或关不掉。' +
+    '也可以用它回答"我现在开着什么"。不要拿系统进程列表当闲聊素材。',
+  parameters: {
+    type: 'object',
+    properties: {
+      keyword: { type: 'string', description: '只看名字或窗口标题包含这个词的进程，例如 "边狱" 或 "aalc"。不填就返回占内存最多的那些' },
+      limit: { type: 'integer', description: '最多返回几条，默认 25，最多 60' }
+    }
+  },
+  enabled: (ctx) => typeof ctx.listProcesses === 'function',
+  handler: async (args, ctx) => {
+    const r = await ctx.listProcesses();
+    if (!r || r.ok === false) throw new Error((r && r.reason) || '列不出进程');
+
+    const kw = String(args.keyword || '').trim();
+    let list = kw
+      ? r.procs.filter((p) => p.name.toLowerCase().includes(kw.toLowerCase()) ||
+          p.title.toLowerCase().includes(kw.toLowerCase()))
+      : r.procs.slice();
+
+    const limit = Math.min(Math.max(Number(args.limit) || 25, 1), 60);
+    // 有窗口的排前面（用户说的"关掉那个程序"基本都指有窗口的），再按内存降序
+    list.sort((a, b) => (!!b.title - !!a.title) || (b.mem - a.mem));
+    const shown = list.slice(0, limit);
+
+    if (!shown.length) {
+      return kw ? `没有名字或标题包含「${kw}」的进程。` : '现在没有可列出的进程。';
+    }
+    const mb = (n) => Math.round((n || 0) / 1048576);
+    const rows = shown.map((p) => {
+      const title = p.title ? `「${p.title.slice(0, 40)}」` : '';
+      return `· ${p.name}${title}  PID ${p.pid}  ${mb(p.mem)}MB`;
+    });
+    const head = kw
+      ? `匹配「${kw}」的进程 ${list.length} 个：`
+      : `共 ${r.procs.length} 个进程，按内存列前 ${shown.length} 个（有窗口的优先）：`;
+    return head + '\n' + rows.join('\n');
+  }
+});
+
+registerTool({
+  name: 'close_app',
+  description:
+    '强制关闭正在运行的程序。用户明确说"关掉/退出/结束某个程序"时使用。' +
+    '★ 规则一：先用 list_processes 确认目标，名字对不上就先问用户，**不要猜、不要凑**。' +
+    '★ 规则二：只关用户点名的那一个，不要"顺手"多关几个；用户没点名的程序一律不动。' +
+    '★ 规则三：调用后会在聊天里向用户发一条确认清单（用户可能人在外面、用手机看），' +
+    '必须等用户回「关闭」才会真的关。返回 pending 就是还在等回复 —— ' +
+    '这时回一句「已经问过老师了，等回复」就停，**不要重复询问、不要自己重试**。' +
+    '系统进程、杀毒软件、宠物自己都会被拒绝，遇到拒绝就如实告诉用户。',
+  parameters: {
+    type: 'object',
+    properties: {
+      names: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '进程名或窗口标题关键词，例如 ["AALC.exe"] 或 ["边狱巴士"]。可以是多个'
+      },
+      pids: {
+        type: 'array',
+        items: { type: 'integer' },
+        description: '精确 PID（list_processes 里看到的）。知道 PID 时优先用它，比名字准得多'
+      },
+      reason: { type: 'string', description: '一句话说明为什么关它，会显示在确认框里帮用户判断' }
+    }
+  },
+  enabled: (ctx) => {
+    // 缺省视为开启：老配置里没有 chat.allowClose 这一段也要能关程序
+    const chat = ((ctx && ctx.config && ctx.config.chat) || {});
+    return !!(chat.allowClose !== false && typeof ctx.runAction === 'function');
+  },
+  handler: async (args, ctx) => {
+    const names = (Array.isArray(args.names) ? args.names : args.names ? [args.names] : [])
+      .map((s) => String(s).trim()).filter(Boolean);
+    const pids = (Array.isArray(args.pids) ? args.pids : args.pids ? [args.pids] : [])
+      .map((n) => Number(n)).filter((n) => n > 0);
+    if (!names.length && !pids.length) throw new Error('没说要关哪个进程（names 或 pids 至少给一个）');
+
+    const r = await needAction(ctx)({ type: 'close-app', names, pids, reason: args.reason });
+    const label = (p) => `${p.name}${p.title ? `「${p.title.slice(0, 20)}」` : ''}(PID ${p.pid})`;
+
+    if (r && r.pending) {
+      return '已经在聊天里向用户发出确认清单，等用户回「关闭」。现在什么都还没关，' +
+        '回一句「清单已经发出去了，等老师确认」就停下，不要重复询问也不要重试。';
+    }
+    if (r && r.canceled) return '用户取消了这次关闭，没有关闭任何程序。这件事就到此为止，不要重试或追问。';
+    if (!r || r.ok === false) {
+      const partly = r && Array.isArray(r.closed) && r.closed.length
+        ? `已关闭 ${r.closed.map(label).join('、')}，但`
+        : '';
+      throw new Error(partly + ((r && r.reason) || '关闭失败'));
+    }
+    return `已关闭：${r.closed.map(label).join('、')}`;
+  }
+});
+
+registerTool({
   name: 'open_url',
   description:
     '用系统默认浏览器打开一个网址。用户给了具体网址或说"打开某网站"时使用；' +
