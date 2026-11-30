@@ -12,6 +12,7 @@ pet.config.json
 .pet-chat.json
 .pet-state.json
 .pet-progress.json
+.pet-usage.json
 .pet-life.log
 .debug.log
 *.log
