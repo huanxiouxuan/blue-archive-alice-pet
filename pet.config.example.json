@@ -1,10 +1,11 @@
 {
   "image": "auto",
+  "character": "爱丽丝",
   "window": {
-    "width": 330,
+    "width": 230,
     "height": 332
   },
-  "scale": 0.75,
+  "scale": 1,
   "alwaysOnTop": true,
   "autoStart": true,
   "hideOnFullscreen": true,
@@ -14,17 +15,17 @@
   "doneLines": [
     {
       "text": "老师，任务完成啦！",
-      "sound": "assets/sounds/done_ja_01.wav",
+      "sound": "assets/爱丽丝（女仆）/sounds/done_ja_01.wav",
       "volume": 0.5
     },
     {
       "text": "完成了，请验收～",
-      "sound": "assets/sounds/done_ja_02.wav",
+      "sound": "assets/爱丽丝（女仆）/sounds/done_ja_02.wav",
       "volume": 0.5
     },
     {
       "text": "报告，作业已经交上去了！",
-      "sound": "assets/sounds/done_ja_03.wav",
+      "sound": "assets/爱丽丝（女仆）/sounds/done_ja_03.wav",
       "volume": 0.5
     }
   ],
@@ -43,6 +44,7 @@
     "greeting": "老师，随时可以找爱丽丝聊天哦～",
     "allowScripts": true
   },
+  "closeTargets": [],
   "llm": {
     "enabled": true,
     "apiKey": "",
@@ -54,27 +56,27 @@
   "search": {
     "enabled": true
   },
-  "levelUpSound": "assets/sounds/level_up_norm.wav",
-  "affectionUpSound": "assets/sounds/love_up_norm.wav",
+  "levelUpSound": "assets/爱丽丝（女仆）/sounds/level_up_norm.wav",
+  "affectionUpSound": "assets/爱丽丝（女仆）/sounds/love_up_norm.wav",
   "lines": [
     {
       "text": "爱丽丝，要成为女仆勇者！",
-      "sound": "assets/sounds/wait4.ogg",
+      "sound": "assets/爱丽丝（女仆）/sounds/wait4.ogg",
       "volume": 0.5
     },
     {
       "text": "老，老师？！",
-      "sound": "assets/sounds/wait3.ogg",
+      "sound": "assets/爱丽丝（女仆）/sounds/wait3.ogg",
       "volume": 0.5
     },
     {
       "text": "老师可以吩咐任何事。因为现在的爱丽丝， 可是老师的女仆！",
-      "sound": "assets/sounds/wait2_norm.wav",
+      "sound": "assets/爱丽丝（女仆）/sounds/wait2_norm.wav",
       "volume": 0.5
     },
     {
       "text": "老师，请把今天的 日常安排告诉我吧！一整天都要躺着无所事事吗……？诶，爱丽丝也要这么做吗？",
-      "sound": "assets/sounds/wait1_norm.wav",
+      "sound": "assets/爱丽丝（女仆）/sounds/wait1_norm.wav",
       "volume": 0.5
     }
   ],
@@ -182,6 +184,5 @@
       "晚安爱丽丝"
     ],
     "memoryDir": "桌面宠物记忆"
-  },
-  "closeTargets": []
+  }
 }

@@ -1,4 +1,8 @@
-const img = document.getElementById('pet');
+// 角色分两层：#pet 容器（翻转/浮动/拖拽都在它身上）+
+//   #petParts 分层部件（头发/裙摆/手臂摆动 + 表情）和 #petImg 整图（序列帧/探头用）
+const img = document.getElementById('petImg');
+const pet = document.getElementById('pet');
+const petParts = document.getElementById('petParts');
 const bubble = document.getElementById('bubble');
 const stage = document.getElementById('stage');
 const panel = document.getElementById('panel');
@@ -39,7 +43,8 @@ let chatGreeting = '老师，随时可以找爱丽丝聊天哦～';
 
 function isHot(el) {
   if (!el) return false;
-  if (el.id === 'pet' || el.id === 'bubble' || el.id === 'panel') return true;
+  if (el.id === 'bubble' || el.id === 'panel') return true;
+  if (el.closest && el.closest('#pet')) return true; // 容器本体与所有部件层都可点
   if (el.id === 'chat-handle') return true;
   if (!el.closest) return false;
   return !!(el.closest('#panel') || el.closest('#chat') || el.closest('#chat-handle'));
@@ -53,10 +58,10 @@ function renderProgress(d) {
   if (json !== lastProgressJson) {
     lastProgressJson = json;
     pMain.innerHTML =
-      `<span class="lp">Lv.${d.level}</span>（${d.levelInto}/${d.levelNeed}）` +
+      `<span class="lp">Lv.${d.level}</span>(${d.levelInto}/${d.levelNeed})` +
       '<span class="gap"></span>' +
-      `<span class="af">好感 Lv.${d.affection}</span>（${d.affectionInto}/${d.affectionNeed}）`;
-    pTime.textContent = `陪伴 ${d.years} 年 ${d.months} 月 ${d.dayOfSpan} 日`;
+      `<span class="af">好感${d.affection}</span>(${d.affectionInto}/${d.affectionNeed})`;
+    pTime.textContent = `陪伴 ${d.years}年${d.months}月${d.dayOfSpan}日`;
   }
 }
 
@@ -146,6 +151,7 @@ function hideBubbleAfter(ms) {
   clearTimeout(bubbleTimer);
   bubbleTimer = setTimeout(() => {
     bubble.classList.remove('show');
+    setExpr(FACE_DEFAULT); // 话（气泡）说完，表情恢复默认 bq01
     // 气泡收起后把头顶空间还回去，窗口跟着缩回原高度
     applyBubblePad();
     syncWindowHeight();
@@ -279,6 +285,7 @@ function runAnnounce(job) {
     console.log('ANNOUNCE ' + msg);
     say(msg, 5200);
     bounce();
+    setExpr(FACE_DONE); // 任务完成表情（bq03）。不固定时长——话（气泡）说完由 hideBubbleAfter 统一恢复默认
   }
 
   if (tone === 'silent' || !url) {
@@ -341,8 +348,36 @@ function pickLine() {
   return lines[i];
 }
 
+/* ── 连点彩蛋：20 秒内被点 20 下 → bq07 + 专属台词「老师，请不要这样」（老师 2026-12-07 指定）──
+   语音文件老师自己生成，做好后放到 assets/爱丽丝（女仆）/sounds/dont_do_that_01.wav 即自动生效
+   （角色专属语音都放角色素材目录，见 人设.md 的语音章节）；
+   文件不存在时只显示气泡文字，不报错。这句话只在这一个场景出现，不进普通台词池 */
+const TAP_WINDOW = 20000;
+const TAP_LIMIT = 20;
+const TAP_SOUND = new URL('../assets/爱丽丝（女仆）/sounds/dont_do_that_01.wav', location.href).href;
+let tapTimes = [];
+
+function countTap() {
+  const now = Date.now();
+  tapTimes = tapTimes.filter((t) => now - t < TAP_WINDOW);
+  tapTimes.push(now);
+  if (tapTimes.length < TAP_LIMIT) return false;
+  tapTimes = []; // 触发后重新计数，凑满 20 下才会再来一次
+  return true;
+}
+
+function tappedTooMuch() {
+  speak({ text: '老师，请不要这样', soundUrl: TAP_SOUND });
+  setExpr(FACE_HAPPY, 3200); // bq07 弯眼笑
+}
+
 function react() {
   const now = Date.now();
+  if (countTap()) {
+    tappedTooMuch(); // 彩蛋接管本次点击，不走普通反应（不随机溜达、不说普通台词）
+    return;
+  }
+  setExpr(FACE_DEFAULT); // 点击只回默认表情（特殊表情留给摸头）
   playRandomAct();
   if (now - lastSayAt > 400) {
     lastSayAt = now;
@@ -449,6 +484,7 @@ async function sendChat() {
     const r = await window.petAPI.chatSend(text);
     const reply = r && r.text ? r.text : '（爱丽丝没有回话）';
     pending.textContent = reply;
+    happyFace(2800); // 有人陪她说话，笑一下
     bounce();
   } catch (e) {
     pending.textContent = '爱丽丝这边出了点问题，稍后再试试吧。';
@@ -521,13 +557,22 @@ let snapped = false; // 当前是否吸附在屏幕边缘
 let snapSideLocal = null;
 let peekTimer = 0;
 
-// 吸附到屏幕边缘：换成探头图；取消吸附：换回整身图
+// 吸附到屏幕边缘：换成探头图；取消吸附：换回部件分层
 window.petAPI.onSnap(({ side }) => {
   snapped = !!side;
   snapSideLocal = side || null;
   if (!snapped) {
-    img.style.alignSelf = 'center';
-    img.style.setProperty('--m-fx', '1');
+    pet.style.alignSelf = 'center';
+    pet.style.setProperty('--m-fx', '1');
+    dock.style.alignItems = '';
+    bubble.style.marginLeft = '';
+    bubble.style.marginRight = '';
+  } else {
+    // 窗口现在只有聊天框那么宽，但气泡是随内容收缩的：
+    // 吸附时让它跟着角色那一侧，别悬在半空
+    dock.style.alignItems = side === 'left' ? 'flex-start' : 'flex-end';
+    bubble.style.marginLeft = side === 'left' ? '3px' : 'auto';
+    bubble.style.marginRight = side === 'left' ? 'auto' : '3px';
   }
   if (!window.Frames) return;
   if (snapped) {
@@ -535,8 +580,8 @@ window.petAPI.onSnap(({ side }) => {
     if (peekUrl) window.Frames.setIdle(peekUrl);
     // 吸附右边缘：图靠右，让她的右侧（身体那侧）压到屏幕外，只露出朝左看的脸和上身；
     // 吸附左边缘：镜像 + 靠左，效果对称
-    img.style.alignSelf = side === 'right' ? 'flex-end' : 'flex-start';
-    img.style.setProperty('--m-fx', side === 'left' ? '-1' : '1');
+    pet.style.alignSelf = side === 'right' ? 'flex-end' : 'flex-start';
+    pet.style.setProperty('--m-fx', side === 'left' ? '-1' : '1');
   } else if (idleUrl) {
     window.Frames.setIdle(idleUrl);
   }
@@ -558,7 +603,7 @@ if (dock) {
     peekTimer = setTimeout(() => {
       if (!snapped) return;
       window.petAPI.peek(false);
-      img.style.alignSelf = snapSideLocal === 'right' ? 'flex-end' : 'flex-start';
+      pet.style.alignSelf = snapSideLocal === 'right' ? 'flex-end' : 'flex-start';
     }, 700);
   });
 }
@@ -600,7 +645,9 @@ function actTick() {
  */
 // 走路已移除（用户反馈素材里角色比例仍不对，2026-11-26）。
 // 素材 assets/anim/walk_right 保留着，以后修好再把它加回这个数组即可。
-const RANDOM_ACTS = ['idle_float', 'jump'];
+// 2026-12-06：用户明确不要 idle_float 那套飘浮序列了（点击时会随机触发，看着像"旧视频"）。
+// 只留 jump 当最小反馈；若要彻底静默，把数组清空即可（playRandomAct 会直接返回 false）。
+const RANDOM_ACTS = ['jump'];
 async function playRandomAct() {
   if (!window.Frames) return false;
   if (window.Frames.busy) return false;
@@ -660,6 +707,7 @@ async function init() {
   }
   // 序列帧播放器初始化：记录待机图（动作播完要回到这张）
   if (window.Frames) window.Frames.init(image && image.url, anims);
+  initParts(); // 分层部件 + 表情（素材缺失会自动回退整图模式）
   peekUrl = (peek && String(peek)) || '';
   idleUrl = (image && image.url) || '';
   console.log('LINES ' + lines.length + '/' + doneLines.length);
@@ -753,10 +801,204 @@ window.petAPI.onReload(({ config, image, sound, anims }) => {
   }
 });
 
+/* ── 分层部件 + 表情 ─────────────────────────────────────
+ * 素材在 assets/parts/（AI 生成分件，老师用拼装编辑器手动拼装，2026-12-06 定稿）。
+ * 布局 = 老师导出的 JSON；部件画布 330x640，整体 scale 到容器大小。
+ * 任一素材加载失败 → partsMode=false 回退整图模式（body.png），绝不裸奔。
+ * 日常待机：马尾 ±1.6°（7s+2.8s 双频）、裙摆 ±1.5°、双臂 ±3° 反相、整体浮动；
+ * 表情：默认 bq01 睁眼，随机眨眼，点击/聊天回话/任务完成切换 bq07 弯眼笑。
+ */
+// 2026-12-06 深夜：老师用编辑器（editor.html v5）重拼的布局 JSON，全量同步。
+// 摆动件轴心（ox/oy）不在导出 JSON 里，由渲染端保留：hair/skirt 尺寸变化时按比例换算
+const PARTS = [
+  { id: 'hair',     x: -4.64,  y: 50,     w: 256, h: 483.8, z: 1, ox: 173.97, oy: 56 },   // 轴心=发包中心（尺寸未变，轴心沿用）
+  { id: 'legL',     x: 97.03,  y: 423,    w: 36,  h: 170,   z: 2 },
+  { id: 'legR',     x: 144.03, y: 427.7,  w: 34,  h: 170,   z: 2 },
+  { id: 'skirt',    x: 28.33,  y: 269.04, w: 209, h: 165,   z: 3, ox: 105.4,  oy: 16 },   // 轴心=腰部（230×182→209×165 等比换算）
+  { id: 'armL',     x: 37.33,  y: 224.67, w: 68,  h: 148,   z: 3, ox: 34,     oy: 11 },   // 轴心=肩
+  { id: 'armR',     x: 171,    y: 235.33, w: 66,  h: 148,   z: 3, ox: 33,     oy: 10 },
+  { id: 'torso',    x: 69.03,  y: 149.37, w: 136, h: 248,   z: 4 },
+  { id: 'headbare', x: 105.9,  y: 66.8,   w: 59.1, h: 82.2, z: 8 },
+  { id: 'face',     x: 102.1,  y: 70.8,   w: 72,  h: 92.7,  z: 9, dir: 'expr' },             // 表情叠加层（放大版，眼下移6px 右移3px）
+  { id: 'hairtop',  x: 75.7,   y: 31.7,   w: 127, h: 190,   z: 10 },
+  // 光环：老师指定直接用 lab/spine-out/images/halo.png 原图（97×87 透明背景，勿抠图）。
+  // 位置 = 编辑器重拼结果：整体左移到 (52, 4)
+  { id: 'halo',     x: 52,     y: 4,      w: 97,  h: 87,    z: 11 },
+];
+const FACE_DEFAULT = 'bq01';
+const FACE_HAPPY = 'bq07';
+const FACE_DONE = 'bq03';  // 点击反应 / 任务完成专用（老师指定）
+const FACE_PAT = 'bq03';   // 摸头专用开心表情，与任务完成共用 bq03（老师 2026-12-07 指定）
+const PARTS_DIR = '爱丽丝（女仆）'; // assets/ 下的角色素材目录（见该目录的 人设.md）
+let partsMode = false;
+const ptEls = {};
+
+function partUrl(name, dir) {
+  return new URL('../assets/' + PARTS_DIR + '/' + (dir || 'parts') + '/' + name + '.png', location.href).href;
+}
+
+function applyPartsLayout() {
+  // 摆动动画的部件每帧重写 transform，基础旋转/翻转不生效（编辑器里已提示保持 0）
+  const SWING = { hair: 1, skirt: 1, armL: 1, armR: 1 };
+  for (const p of PARTS) {
+    const el = ptEls[p.id];
+    if (!el) return false;
+    el.style.left = p.x + 'px';
+    el.style.top = p.y + 'px';
+    el.style.width = p.w + 'px';
+    el.style.height = p.h + 'px';
+    el.style.zIndex = p.z;
+    if (p.ox != null) el.style.transformOrigin = p.ox + 'px ' + p.oy + 'px';
+    // 编辑器导出的 r（旋转°）/ f（水平翻转）：静态部件直接落在 transform 上
+    p._base = ((p.f ? 'scaleX(-1) ' : '') + (p.r ? 'rotate(' + p.r + 'deg)' : '')).trim();
+    if (p._base && !SWING[p.id]) el.style.transform = p._base;
+    el._base = p._base || '';
+  }
+  return true;
+}
+
+function initParts() {
+  Promise.all(
+    PARTS.map(
+      (p) =>
+        new Promise((res) => {
+          const el = document.getElementById('pt-' + p.id);
+          ptEls[p.id] = el;
+          if (!el) return res(false);
+          el.onload = () => res(true);
+          el.onerror = () => res(false);
+          // face 部件在 expr/ 子目录，默认文件是睁眼 bq01
+          el.src = partUrl(p.id === 'face' ? FACE_DEFAULT : p.id, p.dir);
+        })
+    )
+  ).then((oks) => {
+    if (oks.every(Boolean)) {
+      partsMode = true;
+      fixPetSize();
+      applyPartsLayout();
+      // face 的 src 已在上方 Promise.all 里按 expr/ 目录赋过值（bq01），
+      // 这里绝不能再重设一次：少传 dir 会指向不存在的 parts/bq01.png，
+      // 表情层立刻变空白，直到几秒后第一次眨眼才被写回（= 启动后脸部就位慢的根因）
+      scheduleBlink();
+      console.log('PARTS-ON ' + PARTS.length + ' layers');
+    } else {
+      partsMode = false;
+      console.log('PARTS-OFF missing assets, fallback to single image');
+    }
+    reportHotRect();
+  });
+}
+
+/* ── 表情与眨眼 ── */
+let exprTimer = 0;
+let blinkTimer = 0;
+let exprName = FACE_DEFAULT;
+
+function setExpr(name, ms) {
+  if (!partsMode) return;
+  exprName = name;
+  ptEls.face.src = partUrl(name, 'expr');
+  clearTimeout(exprTimer);
+  if (ms) exprTimer = setTimeout(() => setExpr(FACE_DEFAULT), ms);
+}
+
+// 随机眨眼：半闭 → 全闭 → 半闭 → 回当前表情。开心（弯眼笑）时不眨
+function scheduleBlink() {
+  clearTimeout(blinkTimer);
+  blinkTimer = setTimeout(() => {
+    if (!partsMode) return;
+    if (exprName !== FACE_DEFAULT) return scheduleBlink();
+    const seq = ['blink_half', 'blink_closed', 'blink_half'];
+    let i = 0;
+    const step = () => {
+      if (i < seq.length) {
+        ptEls.face.src = partUrl(seq[i], 'expr');
+        i++;
+        setTimeout(step, i === 2 ? 60 : 110);
+      } else {
+        ptEls.face.src = partUrl(exprName, 'expr');
+        scheduleBlink();
+      }
+    };
+    step();
+  }, 2600 + Math.random() * 3400);
+}
+
+// 开心表情入口：点击、聊天回话、任务完成时叫一声
+function happyFace(ms) {
+  setExpr(FACE_HAPPY, ms || 2400);
+}
+
+/* ── 摸头交互（2026-12-07）：鼠标在头部区域来回蹭 → bq03 开心 3s + 头顶冒爱心 ── */
+let patAccum = 0;      // 蹭动距离累计（屏幕 px）
+let patAccumAt = 0;    // 累计窗口起点
+let lastPatX = -1, lastPatY = -1;
+let lastPatAt = 0;     // 上次触发时间（冷却用）
+
+// 头部判定区（部件画布 330×640 坐标）：盖住 hairtop 上半 + headbare + 光环下部，
+// y 上限 150 是为了避开垂到胸前的鬓发——摸那里不算摸头
+const PAT_ZONE = { x0: 78, y0: 25, x1: 205, y1: 150 };
+
+// 屏幕坐标 → 部件画布坐标（petParts 被 scale，直接用 rect 宽反推比例）
+function canvasPoint(e) {
+  const r = petParts.getBoundingClientRect();
+  if (!r.width) return null;
+  const s = r.width / 330;
+  return { x: (e.clientX - r.left) / s, y: (e.clientY - r.top) / s, s };
+}
+
+function checkPat(e) {
+  if (Date.now() - lastPatAt < 3000) return; // 冷却 3s，与表情持续时间一致
+  const p = canvasPoint(e);
+  if (!p) return;
+  const inZone = p.x >= PAT_ZONE.x0 && p.x <= PAT_ZONE.x1 &&
+    p.y >= PAT_ZONE.y0 && p.y <= PAT_ZONE.y1;
+  if (!inZone) { patAccum = 0; lastPatX = -1; return; }
+  if (lastPatX >= 0) {
+    if (Date.now() - patAccumAt > 800) patAccum = 0; // 停顿超 0.8s 重新累计
+    else patAccum += Math.hypot(e.clientX - lastPatX, e.clientY - lastPatY);
+    if (patAccum >= 36) doPat();
+  }
+  patAccumAt = Date.now();
+  lastPatX = e.clientX;
+  lastPatY = e.clientY;
+}
+
+function doPat() {
+  lastPatAt = Date.now();
+  patAccum = 0;
+  lastPatX = -1;
+  setExpr(FACE_PAT, 3000); // 3 秒后自动回待机表情（setExpr 自带恢复）
+  spawnHearts();
+}
+
+// 头顶冒爱心：5 颗错峰上浮，位置/大小/漂移/时长都带随机
+function spawnHearts() {
+  const r = petParts.getBoundingClientRect();
+  if (!r.width) return;
+  const s = r.width / 330;
+  const HEAD_CX = 140;  // 头顶中心（画布坐标）
+  const HEAD_TOP = 30;
+  for (let i = 0; i < 5; i++) {
+    setTimeout(() => {
+      const h = document.createElement('div');
+      h.className = 'heart';
+      h.textContent = '♥';
+      h.style.fontSize = (12 + Math.random() * 9) + 'px';
+      h.style.left = ((HEAD_CX - 34 + Math.random() * 68) * s) + 'px';
+      h.style.top = ((HEAD_TOP - Math.random() * 18) * s) + 'px';
+      h.style.setProperty('--dx', (Math.random() * 24 - 12).toFixed(1) + 'px');
+      h.style.animationDuration = (1.2 + Math.random() * 0.6).toFixed(2) + 's';
+      h.addEventListener('animationend', () => h.remove());
+      pet.appendChild(h);
+    }, i * 140);
+  }
+}
+
 /* ── 悬停热区上报（角色 + 把手 + 展开时的对话框/信息栏）─── */
 
 function reportHotRect() {
-  const r = img.getBoundingClientRect();
+  const r = pet.getBoundingClientRect();
   if (r.width < 2 || r.height < 2) return;
   let left = r.left;
   let top = r.top;
@@ -789,21 +1031,28 @@ function reportHotRect() {
 // 角色尺寸固定成像素值：窗口高度随后会随对话框变化，
 // 用百分比限高会让角色跟着一起变大
 function fixPetSize() {
-  const natW = img.naturalWidth;
-  const natH = img.naturalHeight;
-  if (!natW || !natH) return;
-  // 以身高为准，超宽才按宽度缩。必须和 frames.js 的 applySize 一致，
-  // 否则切动作时会突然大一圈（跳跃帧画幅比待机宽）。
+  // 必须和 frames.js 的 applySize 一致，否则切动作时会突然大一圈
   const availW = Math.max(80, dock.clientWidth * 0.96);
   const maxH = 240;
+  let natW, natH;
+  if (partsMode) {
+    natW = 330;
+    natH = 640; // 部件画布固定比例
+  } else {
+    natW = img.naturalWidth;
+    natH = img.naturalHeight;
+  }
+  if (!natW || !natH) return;
+  // 以身高为准，超宽才按宽度缩
   let h = maxH;
   let w = Math.round((h * natW) / natH);
   if (w > availW) {
     w = Math.round(availW);
     h = Math.round((w * natH) / natW);
   }
-  img.style.width = w + 'px';
-  img.style.height = h + 'px';
+  pet.style.width = w + 'px';
+  pet.style.height = h + 'px';
+  if (partsMode) petParts.style.transform = 'scale(' + h / 640 + ')';
 }
 
 img.addEventListener('load', () => {
@@ -844,6 +1093,7 @@ window.addEventListener('mousemove', (e) => {
     hoverState = hot;
     window.petAPI.setHover(hot);
   }
+  checkPat(e); // 摸头检测：头部区域内蹭动累计距离
 });
 
 window.addEventListener('mousedown', (e) => {
@@ -860,15 +1110,15 @@ window.addEventListener('mousedown', (e) => {
   if (window.Frames && window.Frames.playing) window.Frames.stop();
   hoverState = true;
   window.petAPI.setHover(true);
-  if (!pressOnPanel) img.classList.add('dragging');
+  if (!pressOnPanel) pet.classList.add('dragging');
   window.petAPI.dragBegin();
   e.preventDefault();
 });
 
-window.addEventListener('mouseup', () => {
+window.addEventListener('mouseup', (e) => {
   if (!dragging) return;
   dragging = false;
-  img.classList.remove('dragging');
+  pet.classList.remove('dragging');
   window.petAPI.dragEnd(movedFar);
   // 松手就是站定：形变引擎已移除，不再补落地回弹，也不会上下弹
   actQuiet(25000); // 刚被摆弄过，别马上又自己溜达
@@ -895,9 +1145,66 @@ window.addEventListener('contextmenu', (e) => {
 window.addEventListener('blur', () => {
   if (dragging) {
     dragging = false;
-    img.classList.remove('dragging');
+    pet.classList.remove('dragging');
     window.petAPI.dragEnd();
   }
 });
+
+// —— 待机微动画：整体浮动 + 分层部件摆动 ——
+// 整体（浮动/呼吸/翻转）写 #pet 容器；马尾/裙摆/手臂旋转写在各自部件 img 上。
+// 参数与检验页 swing-anim.html 一致（2026-12-06 老师逐项确认：马尾 ±1.6°、
+// 裙摆 ±1.5°、手臂 ±3° 反相、整体浮动 ±4px/12s）。
+// 这里用 JS 每帧写 inline transform，而不是 CSS animation——#pet 上的 transform
+// 还要管翻转（--m-fx），挂 animation 会和它打架（见 style.css 里的警告）。
+(function idleMotion() {
+  const FLOAT_PERIOD = 12;     // 整体上下浮动
+  const FLOAT_AMP = 4;
+  const BREATH_PERIOD = 5.6;   // 纵向呼吸
+  const BREATH_AMP = 0.012;
+  const HAIR_MAIN = 7;         // 马尾主频
+  const HAIR_MAIN_AMP = 1.2;
+  const HAIR_SUB = 2.8;        // 马尾副频（叠加出甩动的层次感）
+  const HAIR_SUB_AMP = 0.4;
+  const SKIRT_AMP = 1.5;
+  const ARM_PERIOD = 5.2;      // 双臂反相摆
+  const ARM_AMP = 5;           // 2026-12-06 老师要求加大（原 3）
+  const D2R = Math.PI * 2;
+  const t0 = performance.now();
+
+  pet.style.transformOrigin = '50% 100%';   // 以脚底为轴
+
+  function tick(now) {
+    const t = (now - t0) / 1000;
+    const lift = Math.sin((t / FLOAT_PERIOD) * D2R) * FLOAT_AMP;
+    const breath = 1 + Math.sin((t / BREATH_PERIOD) * D2R) * BREATH_AMP;
+    const mfx = parseFloat(pet.style.getPropertyValue('--m-fx')) || 1;
+    // 顺序：先旋转再平移——translateY 是屏幕像素，不受缩放影响
+    pet.style.transform = `translateY(${-lift}px) scale(${mfx}, ${breath})`;
+
+    const showParts = partsMode && !snapped && !(window.Frames && window.Frames.playing);
+    petParts.style.display = showParts ? '' : 'none';
+    img.style.display = showParts ? 'none' : '';
+
+    if (showParts) {
+      const hair = HAIR_MAIN_AMP * Math.sin((t / HAIR_MAIN) * D2R) +
+        HAIR_SUB_AMP * Math.sin((t / HAIR_SUB) * D2R + 1.3);
+      ptEls.hair.style.transform = 'rotate(' + hair.toFixed(3) + 'deg)';
+      ptEls.skirt.style.transform =
+        'rotate(' + (SKIRT_AMP * Math.sin((t / HAIR_MAIN) * D2R + 0.6)).toFixed(3) + 'deg)';
+      const arm = ARM_AMP * Math.sin((t / ARM_PERIOD) * D2R);
+      ptEls.armL.style.transform = 'rotate(' + arm.toFixed(3) + 'deg)';
+      ptEls.armR.style.transform = 'rotate(' + (-arm).toFixed(3) + 'deg)';
+      // 光环悬浮微动：只有 ±1.5px 的慢速升降，不转不晃（老师要求动作克制）
+      // 前面拼上编辑器导出的基础旋转/翻转（el._base）
+      if (ptEls.halo) {
+        const b = ptEls.halo._base ? ptEls.halo._base + ' ' : '';
+        ptEls.halo.style.transform =
+          b + 'translateY(' + (1.5 * Math.sin((t / 7) * D2R)).toFixed(3) + 'px)';
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();
 
 init();

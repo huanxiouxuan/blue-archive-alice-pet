@@ -278,8 +278,14 @@ async function dispatch(name, rawArgs, ctx) {
 }
 
 /* ══════════════════════ 四、内置工具 ══════════════════════
- * 全部通过 ctx.runAction 转给 capabilities.js，白名单只有一份（pet.config.json 的 apps 段），
+ * 全部通过 ctx.runAction 转给 capabilities.js，执行规则只有一份，
  * 不会出现"聊天里能开记事本、agent 里却开不了"这种两套规则打架的情况。
+ *
+ * 进程/程序相关的分工：
+ *   list_processes  看**正在跑**的（关程序前找目标）
+ *   list_programs   看**装了什么**（开程序前找名字）
+ *   close_app       关（永远先发清单问人）
+ *   open_app        开（预设 key / 索引里的名字 / 索引里出现过的 exe 路径）
  */
 
 function appsOf(ctx) {
@@ -297,8 +303,9 @@ function needAction(ctx) {
 registerTool({
   name: 'open_app',
   description:
-    '在用户电脑上打开一个白名单里的程序。用户说"打开记事本/计算器/UU加速器"这类明确的打开请求时使用；' +
-    '不要在用户只是提到程序名时调用（比如"记事本真难用"不是要打开它）。',
+    '在这台电脑上打开一个程序。用户明确说"打开/启动/运行某某"时使用（"记事本真难用"不是在让你打开它）。' +
+    '★ 首选 target（预设里登记过的程序）；没有就先用 list_programs 查名字，再把它给的 name 或 path 填进来。' +
+    '★ path 只能照抄 list_programs 返回的路径，不许自己拼、也不许猜别处的 exe。',
   // ★ parameters 写成函数：程序表是**用户可配置**的，enum 必须每轮按当前配置现算。
   //   如果写死成常量，用户新加的 UU 加速器要重启才生效，而且模型会拿到过期的枚举。
   parameters: (ctx) => {
@@ -309,17 +316,67 @@ registerTool({
         target: {
           type: 'string',
           enum: apps.map((a) => a.key),
-          description: '要打开的程序标识：' + apps.map((a) => `${a.key}(${a.name})`).join('、')
-        }
-      },
-      required: ['target']
+          description: '预设程序标识（有就直接用这些）：' + apps.map((a) => `${a.key}(${a.name})`).join('、')
+        },
+        name: {
+          type: 'string',
+          description: '程序名，用用户嘴里的说法（"网易云音乐"、"Steam"）。不在预设里时用它，会去本机已安装程序里找'
+        },
+        path: { type: 'string', description: '完整 exe 路径，**只能照抄 list_programs 给出的路径**' }
+      }
     };
   },
   handler: async (args, ctx) => {
-    const entry = appsOf(ctx).find((a) => a.key === args.target);
-    const r = await needAction(ctx)({ type: 'open-app', target: args.target });
+    const req = { type: 'open-app' };
+    if (args.target) req.target = String(args.target);
+    if (args.name) req.name = String(args.name).trim();
+    if (args.path) {
+      const p = String(args.path).trim();
+      // ★ 模型给的路径必须是"这台电脑上真实存在的程序"（在索引里查得到）：
+      //   否则等于让模型随手执行任意 exe —— 一条注入的网页就能变成远程执行。
+      if (typeof ctx.programKnown !== 'function' || !ctx.programKnown(p)) {
+        throw new Error('只能打开这台电脑上已安装的程序：先用 list_programs 查，再把它的路径原样填进来');
+      }
+      req.path = p;
+    }
+    if (!req.target && !req.name && !req.path) throw new Error('target / name / path 至少要给一个');
+    const r = await needAction(ctx)(req);
     if (!r || r.ok === false) throw new Error((r && r.reason) || '打开失败');
-    return `已打开${(entry && entry.name) || args.target}`;
+    return `已打开${(r && r.name) || req.name || req.target}`;
+  }
+});
+
+registerTool({
+  name: 'list_programs',
+  description:
+    '列出这台电脑上安装/可启动的程序（开始菜单快捷方式 + 商店应用 + 注册表登记的程序）。' +
+    '用户要打开的程序不在预设里、或你想确认某个名字到底对应什么程序时用它；' +
+    '也能回答"我电脑上有什么程序"。它给的 name 可以直接填进 open_app。',
+  parameters: {
+    type: 'object',
+    properties: {
+      keyword: { type: 'string', description: '只列名字包含这个词的程序，例如 "steam"、"音乐"。不填就按名字列前 20 个' },
+      limit: { type: 'integer', description: '最多返回几条，默认 20，最多 50' }
+    }
+  },
+  enabled: (ctx) => typeof ctx.listPrograms === 'function',
+  handler: async (args, ctx) => {
+    const kw = String(args.keyword || '').trim();
+    const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 50);
+    const r = await ctx.listPrograms(kw, limit);
+    if (!r || r.ok === false) throw new Error((r && r.reason) || '列不出程序清单');
+    if (!r.list || !r.list.length) {
+      return kw ? `没有名字包含「${kw}」的程序。` : '程序清单还是空的（扫描可能还没跑完）。';
+    }
+    const rows = r.list.map((e) => {
+      const how = e.kind === 'appid' ? '商店应用' : e.kind === 'lnk' ? '快捷方式' : 'exe';
+      const target = e.kind === 'lnk' ? (e.exe || e.target) : e.target;
+      return `· ${e.name}  [${how}]  ${target}`;
+    });
+    const head = kw
+      ? `名字包含「${kw}」的程序 ${r.total} 个（显示前 ${r.list.length} 个）：`
+      : `本机共 ${r.count} 个可启动程序，按名字列前 ${r.list.length} 个：`;
+    return head + '\n' + rows.join('\n');
   }
 });
 

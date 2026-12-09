@@ -119,10 +119,48 @@ function parseCloseTarget(text, apps, closeTargets) {
   return best ? best.action : null;
 }
 
+/* 「关闭 X」里那个 X 是什么 —— 白名单/closeTargets 都没配过的程序靠它。
+ *
+ * 为什么需要：以前本地只认配置过的名字，没配的整句交给模型。
+ * 但模型只在"配了 key"时才存在；老师想关一个没登记的程序，
+ * 本地完全能自己糊出关键词去进程表里模糊匹配（进程名 + 窗口标题都参与）。
+ *
+ * 只做「去掉动词和语气词」，绝不猜：
+ *   "关闭边狱巴士"   → 边狱巴士
+ *   "把浏览器关了"   → 浏览器
+ *   "关闭所有程序"   → 空（不删，交给模型）
+ */
+function closeKeyword(text) {
+  const t = String(text || '').trim();
+  if (!t) return '';
+  const stripped = t
+    .replace(/^(请|帮我|给我|麻烦你?|你|把|将|现在|立刻|马上)+/g, '')
+    .replace(/(关闭|关掉|关了|关上|关一下|退出|结束掉|结束|停止|停掉|停下|杀掉|杀死|终止|卸载)/g, ' ')
+    .replace(/(吧|啦|啊|呀|哦|嘛|呢|了|掉|下|一下|这个|那个|程序|应用|软件|进程|窗口|所有|全部|再|好吗|行吗)+$/g, ' ')
+    .replace(/[「」"'《》,，。.!！?？\s]+/g, '')
+    .trim();
+  return stripped.length >= 2 && stripped.length <= 20 ? stripped : '';
+}
+
+/* 「打开 X」里那个 X —— 不在白名单时去已安装程序索引里找（"打开任意程序"的入口） */
+function openPhrase(text) {
+  const m = String(text || '').match(/(?:打开|开启|启动|运行|开一下)\s*([^，。,.!！?？]{1,40})/);
+  if (!m) return '';
+  const q = m[1].trim()
+    .replace(/^(一下|下|个|一个)/, '')
+    .replace(/(吧|啦|啊|呀|哦|嘛|一下|好吗|行吗|给我)+$/g, '')
+    .replace(/[「」"'《》]/g, '')
+    .trim();
+  // 「打开浏览器搜一下 xxx」不是在说程序名，别硬查索引把浏览器开出来
+  if (!q || /(搜|查|看一?下|帮我)/.test(q)) return '';
+  return q.length <= 20 ? q : '';
+}
+
 /* 把一句话解析成意图。返回 { action } 或 { query }（query 交给后面几层）。
  * apps 可选：传了就用配置里的程序表，让"打开UU加速器"这种也能本地秒开（不走模型）。
- * closeTargets 可选：配置里的「名字 → 进程名」，让"关闭边狱巴士"本地就能弹确认框。 */
-function parseIntent(text, apps, closeTargets) {
+ * closeTargets 可选：配置里的「名字 → 进程名」，让"关闭边狱巴士"本地就能秒问。
+ * findProgram 可选：(名字) => 候选数组，查本机已安装程序（programs.js 的 find）。 */
+function parseIntent(text, apps, closeTargets, findProgram) {
   const t = String(text || '').trim();
   if (!t) return { query: 'empty' };
   // ★ 否定的、或者方向是"让它停下"的句子不按"打开"执行：
@@ -136,16 +174,28 @@ function parseIntent(text, apps, closeTargets) {
     if (dir === 'stop' && CLOSE_RE.test(t)) {
       const close = parseCloseTarget(t, apps, closeTargets);
       if (close) return { action: close };
+      // 没登记过的程序：把话语里的名字抠出来，交给进程表模糊匹配（确认清单会列实际目标）
+      const kw = closeKeyword(t);
+      if (kw) return { action: { type: 'close-app', names: [kw], reason: '老师直接要求的' } };
     }
     return { query: t };
   }
   const lower = t.toLowerCase();
 
   // 1) 脚本：运行/执行脚本 xxx（默认关闭，见 pet.config.json 的 chat.allowScripts）
-  let m = t.match(/(?:运行|执行|跑一下?)\s*(?:脚本)?\s*([\w\-.]+)/);
-  if (m && /\.(js|bat|cmd|ps1)$/i.test(m[1])) return { action: { type: 'script', file: m[1] } };
-  m = t.match(/脚本\s*([\w\-.]+)/);
-  if (m) return { action: { type: 'script', file: m[1] } };
+  // ★ "写个脚本 xxx.js" 是**生成**，不是运行 —— 原来这里会把"帮我写个脚本"当成
+  //   "跑一个还不存在的文件"，直接回一句"找不到脚本"。交给模型去 write_script。
+  //   有"跑/运行/执行"的句子仍然按运行理解（"运行我刚写的脚本"）。
+  const wantsWrite = wantsScriptWrite(t);
+  let m;
+  if (!wantsWrite) {
+    // ★ 文件名要用「非空白非标点」而不是 \w：脚本目录叫 脚本/生成/，全是中文，
+    //   用 \w 抓会把 "生成/备份.js" 整个漏掉（踩过：说"跑一下脚本 生成/备份.js"没反应）
+    m = t.match(/(?:运行|执行|跑一下?)\s*(?:脚本)?\s*([^\s，。！？；、"']+)/);
+    if (m && /\.(js|bat|cmd|ps1|py)$/i.test(m[1])) return { action: { type: 'script', file: m[1] } };
+    m = t.match(/脚本\s*([^\s，。！？；、"']+)/);
+    if (m) return { action: { type: 'script', file: m[1] } };
+  }
 
   // 2) 控制宠物自己
   if (/(隐藏|躲起来|藏起来|消失|下去吧)/.test(t)) return { action: { type: 'pet', cmd: 'hide' } };
@@ -155,10 +205,23 @@ function parseIntent(text, apps, closeTargets) {
   if (/(回到|复位|挪到)?右下角|复位/.test(t)) return { action: { type: 'pet', cmd: 'reset' } };
 
 
-  // 4) 打开应用
-  const app = matchApp(lower, apps);
-  if (app && /(打开|开一下|启动|运行|来个|打开一下)/.test(t)) {
-    return { action: { type: 'open-app', target: app.key } };
+  // 4) 打开程序：先配置白名单（秒开），再查本机已安装程序清单（"任意程序"靠这一层）
+  const OPEN_RE = /(打开|开一下|启动|运行|来个|打开一下)/;
+  if (OPEN_RE.test(t)) {
+    const app = matchApp(lower, apps);
+    if (app) return { action: { type: 'open-app', target: app.key } };
+
+    // 显式给了 exe / lnk 路径（"打开 D:\xx\yy.exe"）—— 老师亲口点的，直接开
+    const pathHit = t.match(/(?:打开|启动|运行)\s*([A-Za-z]:\\[^\s，。]{2,200}\.(?:exe|lnk))/i);
+    if (pathHit) return { action: { type: 'open-app', path: pathHit[1] } };
+
+    const q = openPhrase(t);
+    if (q && typeof findProgram === 'function') {
+      const hit = findProgram(q, 1)[0];
+      if (hit) return { action: { type: 'open-app', name: hit.name } };
+      // 名字说得出来、机器上却没有 → 带着名字往后走，让兜底话说清楚（别回"听不懂"）
+      return { query: t, missProgram: q };
+    }
   }
 
   // 5) 搜索
@@ -287,7 +350,7 @@ function composeActionReply(intent, result) {
     if (a.type === 'close-app' && result && result.canceled) return '好的，那爱丽丝就不动了。';
     const why = (result && result.reason) || '没做成';
     if (a.type === 'script') {
-      return `脚本没跑成：${why}。要在 pet.config.json 里把 chat.allowScripts 改成 true，并把脚本放进 scripts/ 文件夹。`;
+      return `脚本没跑成：${why}。`;
     }
     return `没做成：${why}`;
   }
@@ -315,6 +378,20 @@ function composeActionReply(intent, result) {
     default:
       return '做好了。';
   }
+}
+
+/* 这句话是在**要一个脚本**（生成），而不是在让它跑脚本、也不是在问事实？
+ *
+ * ★ 为什么要单独判一次：本地有一堆"确定性回答"（今天几号、现在几点、等级多少）。
+ *   老师说"写个脚本把今天的日期打出来"时，那句"今天"会把请求抢去回答日期，
+ *   模型根本没机会动手 —— 表现就是"它答了日期，脚本没生成"。
+ *   所以这句话一旦成立，本地快答要主动让路。判定规则和 parseIntent 里那份同源。
+ */
+function wantsScriptWrite(text) {
+  const t = String(text || '');
+  return /(脚本|自动化)/.test(t) &&
+    /(写|做个|做一个|帮我做|做一份|生成|改一下|修改|补一个|弄个)/.test(t) &&
+    !/(运行|执行|跑)/.test(t);
 }
 
 /* ══════════════════════ 三、预设对话 ══════════════════════
@@ -426,9 +503,19 @@ const SYSTEM_PROMPT = [
   '',
   '做事：',
   '- 老师让你开程序、开网页、跑脚本、或者动你自己的位置，就直接调用工具做完，然后用一句话告诉他结果',
+  '- 开程序：先看预设里的 target；预设里没有就用 list_programs 按名字查，再把查到的名字填进 open_app 的 name。' +
+    '不要自己编 exe 路径，也不要拿"可能是这个"的路径去试',
   '- 关程序要稳：先用 list_processes 找到真正在跑的那个，再关；名字对不上就先问老师是哪个，绝不猜、不凑',
-  '- 每次关闭都会弹一个确认框，老师点了「关闭这些程序」才算数。返回说取消了就是没关，不要追问第二遍，也不要改口说已经关了',
+  '- 每次关闭都会在聊天里发一份清单问老师（他常常人在外面用手机回），等老师回「关闭」才算数。' +
+    '工具返回 pending 就说明还在等回复：不要重复询问、不要重试，也不要说已经关了',
   '- 只关老师点名的那一个，不要顺手清理别的；系统进程、杀毒软件、你自己都会被拒绝，遇到拒绝就如实说',
+  '- 老师让你"做个自动化/写个脚本/帮我批量处理"时，直接动手写（是写文件，不是把代码念给他听）：' +
+    '先 list_scripts 看有没有现成的，再用 write_script 写进 脚本/生成/' +
+    '（默认 .js，CommonJS，只用 require 内置模块，结果用 console.log 输出）。写完不要说"运行好了"',
+  '- 写完之后要跑就直接调 run_script：确认清单会**自动发到聊天里**（带代码开头），你只回一句' +
+    '"写好了，问过老师了，回「运行」就开跑"就停 —— 别自己再问一遍，也别重试',
+  '- 老师只是先要个文件、不急着跑，就别调 run_script，说一句"放在 脚本/生成/xxx 了，要跑喊我"',
+  '- 老师明确说"以后我说 XX 就跑它"时才用 register_script 登记触发词；他没这么说就别自作主张登记',
   '- 做完不要复述工具返回的原始内容，也不要解释"我调用了某个工具"',
   '- 没做成要说清卡在哪，不要假装成功',
   '',
@@ -447,7 +534,10 @@ function buildSystemMessage(ctx) {
   if (p.years != null) facts.push(`已陪伴老师 ${p.years} 年 ${p.months} 月 ${p.dayOfSpan} 日`);
   const t = nowParts();
   facts.push(`现在是 ${t.date} ${t.week} ${t.time}`);
-  return SYSTEM_PROMPT + '\n\n当前状态（回答时可以直接用，不必再查）：' + facts.join('；');
+  return SYSTEM_PROMPT +
+    '\n\n当前状态（回答时可以直接用，不必再查）：' + facts.join('；') +
+    '\n\n【记忆共享】你和以后的其他桌面宠物角色共用一份对话记忆：历史里以【角色名】开头的是别的角色说过的话' +
+    '（以用户消息的形式给你），那些不是你说的，不要替它们发言；你就是当前角色，只以自己的身份回复老师。';
 }
 
 /* ══════════════════════ 四、多轮历史 ══════════════════════
@@ -461,6 +551,13 @@ function buildSystemMessage(ctx) {
 const MAX_HISTORY = 20;
 let history = [];
 let historyPath = null;
+
+// 当前角色名（老师约定：记忆与对话历史全角色共享，每条回复必须标明说话的角色。
+// 以后接新角色时在 pet.config.json 加 "character": "角色名" 即可，默认爱丽丝）
+function characterName(ctx) {
+  const c = (ctx && ctx.config && ctx.config.character) || '';
+  return String(c).trim() || '爱丽丝';
+}
 
 function historyFile(ctx) {
   if (historyPath !== null) return historyPath;
@@ -480,6 +577,7 @@ function loadHistory(ctx) {
     const raw = fs.readFileSync(file, 'utf8');
     const arr = JSON.parse(raw);
     if (Array.isArray(arr)) {
+      // who（说话角色）是可选字段，透传保留 —— 多角色共享历史时靠它区分谁说的
       history = arr
         .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
         .slice(-MAX_HISTORY);
@@ -501,10 +599,13 @@ function saveHistory(ctx) {
   }
 }
 
-function pushHistory(role, content, ctx) {
+// 落盘一条历史。assistant 消息带 who（说话角色）—— 记忆多角色共享，谁说的必须可追溯
+function pushHistory(role, content, ctx, who) {
   const text = String(content || '').trim();
   if (!text) return;
-  history.push({ role, content: text });
+  const entry = { role, content: text };
+  if (who) entry.who = who;
+  history.push(entry);
   if (history.length > MAX_HISTORY) history = history.slice(-MAX_HISTORY);
   saveHistory(ctx);
 }
@@ -633,11 +734,19 @@ function loadCompanionMemory(ctx, limit) {
     out.unshift(...entries);
     if (out.length >= limit) break;
   }
-  return out.slice(-limit).map((m) => ({ role: m.role, content: m.content }));
+  return out.slice(-limit).map((m) => {
+    // 多角色共享记忆：别人说的话转成带标注的用户消息喂给模型，
+    // 自己说的话保持 assistant 身份（否则模型会以为那不是自己讲的）
+    if (m.who && m.role === 'assistant' && m.who !== characterName(ctx)) {
+      return { role: 'user', content: '【' + m.who + '】' + m.content };
+    }
+    return { role: m.role, content: m.content };
+  });
 }
 
-/** 追加一条到当天的记忆文件（人可读的 JSON，用户自己打开就能看）。 */
-function appendCompanionMemory(ctx, role, content) {
+/** 追加一条到当天的记忆文件（人可读的 JSON，用户自己打开就能看）。
+ *  who = 说话角色名（老师约定：记忆全角色共享，assistant 记录必须标明是谁说的） */
+function appendCompanionMemory(ctx, role, content, who) {
   const dir = companionDir(ctx);
   const text = String(content || '').trim();
   if (!dir || !text) return;
@@ -645,7 +754,9 @@ function appendCompanionMemory(ctx, role, content) {
   try {
     fs.mkdirSync(dir, { recursive: true });
     const entries = readEntries(file);
-    entries.push({ role, content: text, at: stampNow() });
+    const entry = { role, content: text, at: stampNow() };
+    if (who) entry.who = who;
+    entries.push(entry);
     fs.writeFileSync(file, JSON.stringify({ date: todayKey(), entries }, null, 2), 'utf8');
   } catch (e) {
     // 记忆写不进去也不能打断对话
@@ -671,7 +782,10 @@ function companionState() {
 
 /* ══════════════════════ 七、LLM + 工具循环 ══════════════════════ */
 
-const MAX_TOOL_STEPS = 3;
+/* ★ 4 步而不是 3 步：写脚本这条链路本身就要「看清单 → 写 → 跑」三步，
+ *   3 步时最后一轮正好卡在工具结果上，模型还没来得及说话就撞兜底话术
+ *   （表现是"脚本确实写了，但它只会说'绕不出来'"）。没工具调用的轮次不受影响。 */
+const MAX_TOOL_STEPS = 4;
 const TOOL_FALLBACK = '老师，这件事要绕好几步，爱丽丝一时绕不出来了……能拆开一点再问我吗？';
 const DEFAULT_MAX_TOKENS = 600;
 
@@ -711,9 +825,20 @@ async function runLLM(text, ctx, opts) {
     toolSchemas = tools.schemas(toolCtx);
   }
 
-  const messages = [
+  // 历史 → LLM 消息：多角色共享记忆里「其他角色说的话」转成带标注的用户消息，
+// 自己说的话保持 assistant 身份；同时剥掉 who 等存储字段（API 只认 role/content）
+function toLlmMessages(entries, ctx) {
+  return (entries || []).map((m) => {
+    if (m.who && m.role === 'assistant' && m.who !== characterName(ctx)) {
+      return { role: 'user', content: '【' + m.who + '】' + m.content };
+    }
+    return { role: m.role, content: m.content };
+  });
+}
+
+const messages = [
     { role: 'system', content: systemText },
-    ...baseHistory.slice(-MAX_HISTORY),
+    ...toLlmMessages(baseHistory.slice(-MAX_HISTORY), ctx),
     { role: 'user', content: text }
   ];
 
@@ -758,15 +883,16 @@ async function runLLM(text, ctx, opts) {
   }
 
   if (isCompanion) {
+    const me = characterName(ctx);
     companionHistory.push({ role: 'user', content: text });
-    companionHistory.push({ role: 'assistant', content: answer });
+    companionHistory.push({ role: 'assistant', content: answer, who: me });
     if (companionHistory.length > MAX_HISTORY) companionHistory = companionHistory.slice(-MAX_HISTORY);
-    // 落盘到「桌面宠物记忆/」，和正常模式完全隔离
+    // 落盘到「桌面宠物记忆/」，和正常模式完全隔离；assistant 记录带 who 标明角色
     appendCompanionMemory(ctx, 'user', text);
-    appendCompanionMemory(ctx, 'assistant', answer);
+    appendCompanionMemory(ctx, 'assistant', answer, me);
   } else {
     pushHistory('user', text, ctx);
-    pushHistory('assistant', answer, ctx);
+    pushHistory('assistant', answer, ctx, characterName(ctx));
   }
   return answer;
 }
@@ -837,7 +963,7 @@ async function handleMessage(text, ctx) {
   /* ③ 明确指令：本地做，零延迟、零成本、不会被模型理解偏 */
   const apps = normalizeApps((c.config && c.config.apps) || []);
   const closeTargets = (c.config && c.config.closeTargets) || [];
-  const intent = parseIntent(t, apps, closeTargets);
+  const intent = parseIntent(t, apps, closeTargets, c.findProgram);
   if (intent.action) {
     if (typeof c.runAction !== 'function') {
       return { text: '这个爱丽丝还做不到（动作执行没接上）。' };
@@ -848,10 +974,29 @@ async function handleMessage(text, ctx) {
     } catch (e) {
       result = { ok: false, reason: String((e && e.message) || e) };
     }
-    const said = composeActionReply(intent, result);
-    // ★ 本地指令不写进 LLM 历史：历史每轮都要重发，"已经帮你打开记事本了"
-    //   对模型理解下一轮没帮助，白占 token。
-    return { text: said };
+    /* ★ 本地按名字没找到进程时，别直接说"没有在运行"：
+     *   用户说的名字和进程名/窗口标题对不上是常事（"微信" 其实是 WeChat.exe，
+     *   有些游戏窗口标题是空的）。有模型就交给它去列进程换一种找法。
+     * ★ 商店应用（UWP）同理：窗口标题挂在 ApplicationFrameHost 上，本地按标题匹配
+     *   一定会撞上"不能关的宿主进程"。这种也交给模型 —— 它能从进程表里认出
+     *   CalculatorApp.exe 这类真正的应用进程。 */
+    const missClose = intent.action.type === 'close-app' && result && result.ok === false &&
+      !result.pending && Array.isArray(result.missing) && result.missing.length > 0;
+    const uwpClose = intent.action.type === 'close-app' && result && result.ok === false &&
+      !result.pending && Array.isArray(result.refused) &&
+      result.refused.some((x) => /applicationframehost/i.test(String((x && x.name) || '')));
+    /* ★ 脚本同理：老师说的文件名对不上（"跑一下那个备份的"）时，
+     *   本地只能回一句"找不到脚本 xxx"，而模型可以先 list_scripts 再挑一个。
+     *   注意 pending 不算失败 —— 那是在等老师回「运行」。 */
+    const missScript = intent.action.type === 'script' && result && result.ok === false && !result.pending &&
+      !/没有打开/.test(String(result.reason || '')); // 开关关掉时本地这句话更准，别交给模型
+    if (!((missClose || uwpClose || missScript) && hasBrain(c))) {
+      const said = composeActionReply(intent, result);
+      // ★ 本地指令不写进 LLM 历史：历史每轮都要重发，"已经帮你打开记事本了"
+      //   对模型理解下一轮没帮助，白占 token。
+      return { text: said };
+    }
+    if (c.dbg) c.dbg('AGENT-CLOSE-FALLBACK', JSON.stringify(result && result.refused ? result.refused.map((x) => x.name) : []));
   }
 
   if (intent.query === 'empty') return { text: '老师想说点什么呀？' };
@@ -859,8 +1004,11 @@ async function handleMessage(text, ctx) {
   const brain = hasBrain(c);
 
   // ④ 确定性事实：无论有没有 key 都本地答（模型不可能知道这些）
+  //   ★ 涉及脚本的句子一律让路：「跑一下那个日期小工具」里的"日期"会被下面
+  //     那条日期快答抢走，回一句"今天是…"，脚本根本没跑（踩过）。
+  const wantScript = wantsScriptWrite(t) || /脚本/.test(t) || /(跑一下|运行|执行)/.test(t);
   for (const q of QUERIES) {
-    if (!q.local) continue;
+    if (!q.local || wantScript) continue;
     if (q.test.test(t)) {
       const r = await q.reply(c);
       return { text: String(r || '') };
@@ -882,12 +1030,24 @@ async function handleMessage(text, ctx) {
   }
 
   // ⑥ 没配 key：退回原来的话术，别让人以为宠物坏了
+  //   但「打开 X」里 X 本机确实没有时，要明说是没找到这个程序，而不是"听不懂"
+  if (intent.missProgram) {
+    return {
+      text: `这台电脑上没找到叫「${intent.missProgram}」的程序（开始菜单和注册表里都没有）。` +
+        '可以在 pet.config.json 的 apps 里登记它的 exe 路径，之后说名字就能开。'
+    };
+  }
   for (const q of QUERIES) {
     if (q.local) continue;
     if (q.test.test(t)) {
       const r = await q.reply(c);
       return { text: String(r || '') };
     }
+  }
+
+  // 写/跑脚本得有大脑：没配 key 时别让它回一句"听不懂"，要说清缺什么
+  if (wantsScriptWrite(t)) {
+    return { text: '写脚本这事得先有个「大脑」～老师右键菜单 → AI 设置，填上 API Key，爱丽丝就能自己写脚本了。' };
   }
 
   const short = t.length > 24 ? t.slice(0, 24) + '…' : t;
@@ -913,5 +1073,6 @@ module.exports = {
   // 预设对话（设置窗口和菜单要用同一套解析规则，避免两处判断不一致）
   normalizePresets,
   matchPreset,
-  runPreset
+  runPreset,
+  wantsScriptWrite
 };

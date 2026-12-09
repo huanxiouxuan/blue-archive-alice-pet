@@ -9,8 +9,11 @@
  * 加新动作只要往 assets/anim/ 丢一个目录，不用改这里。
  */
 (function () {
-  const img = document.getElementById('pet');
-  if (!img) return;
+  // 帧图是 #petImg（容器 #pet 的内层），序列帧只管换它的 src；
+  // 尺寸写到容器 #pet 上，这样部件层（同一容器）也跟着布局。
+  const img = document.getElementById('petImg');
+  const wrap = document.getElementById('pet');
+  if (!img || !wrap) return;
 
   const MAX_H = 240; // 和 renderer.js 的 fixPetSize 保持一致
   let anims = {};
@@ -42,13 +45,13 @@
       W = Math.round(availW);
       H = Math.round((W * h) / w);
     }
-    img.style.width = W + 'px';
-    img.style.height = H + 'px';
+    wrap.style.width = W + 'px';
+    wrap.style.height = H + 'px';
   }
 
   function setFlip(f) {
     flip = f;
-    img.style.setProperty('--m-fx', String(f));
+    wrap.style.setProperty('--m-fx', String(f));
   }
 
   // 预加载并解码，避免换帧时闪一下白

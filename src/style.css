@@ -22,23 +22,69 @@ body {
   pointer-events: none;
 }
 
-/* 角色只做水平翻转（贴边探头 / 走路朝向），位置和缩放一律不动。
-   形变引擎已移除，这里绝对不要再挂 animation：animation 里的 transform 会和
-   下面这条 transform 打架，表现是「角色翻不过来」或者「原地抖」。 */
+/* 角色容器：内含分层部件（petParts）与整图（petImg，播序列帧/贴边探头时用）。
+   只做水平翻转（--m-fx），位置和缩放一律不动。
+   绝对不要给 #pet 挂 CSS animation：keyframes 里的 transform 会和
+   JS 每帧写的 inline transform 打架（角色翻不过来 / 原地抖）。 */
 #pet {
-  max-width: 96%;
-  object-fit: contain;
+  position: relative;
+  width: 124px;   /* 部件画布 330x640 按最大身高 240 缩放的默认尺寸，JS 会重算 */
+  height: 240px;
+  flex: none;  /* 绝不许被 flex 压缩：聊天框刚展开的瞬间窗口还太矮，shrink 会把容器压扁，
+                  部件（绝对定位+scale）视觉上仍是全高，溢出盖住聊天框；
+                  且 dock 测量值随之变化，窗口高度同步要反复收敛（表现为聊天框从上往下滑） */
   pointer-events: auto;
   cursor: grab;
   transform-origin: 50% 50%;
-  image-rendering: auto;
-  -webkit-user-drag: none;
   will-change: transform;
   transform: scale(var(--m-fx, 1), 1);
 }
 
 #pet.dragging {
   cursor: grabbing;
+}
+
+/* 整图模式：填满容器（容器尺寸由 frames.js 按帧画幅设置） */
+#petImg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+/* 分层部件：内部是 330x640 的部件画布，整体 scale 到容器大小 */
+#petParts {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 330px;
+  height: 640px;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+#petParts img {
+  position: absolute;
+  -webkit-user-drag: none;
+}
+
+/* 摸头爱心特效：独立节点挂在 #pet 下，绝不碰 #pet 自身的 transform */
+.heart {
+  position: absolute;
+  z-index: 40;
+  pointer-events: none;
+  color: #ff5f8f;
+  text-shadow: 0 0 4px rgba(255, 95, 143, 0.55);
+  animation: heartFloat 1.4s ease-out forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes heartFloat {
+  0%   { opacity: 0; transform: translate(0, 6px) scale(0.4); }
+  18%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx, 0px), -44px) scale(1.2); }
 }
 
 #bubble {
@@ -95,6 +141,7 @@ body {
 /* ── 角色下方的停靠区：把手 / 对话框 / 信息栏 ────────────── */
 #dock {
   width: 100%;
+  flex: none; /* 同 #pet：不许被压缩，否则窗口高度同步的测量值失真 */
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -249,10 +296,11 @@ body {
 #panel {
   display: none; /* 不显示时不占布局，免得窗口高度被顶高 */
   pointer-events: none;
-  width: calc(100% - 10px);
-  margin-top: 3px;
+  width: max-content;       /* 贴合内容，不再跟着窗口宽度撑满（窗口宽度漂移时会变得很宽） */
+  max-width: calc(100% - 10px);
+  margin: 3px auto 0;
   box-sizing: border-box;
-  padding: 3px 6px 4px;
+  padding: 3px 8px 4px;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid rgba(0, 0, 0, 0.12);
@@ -304,3 +352,5 @@ body {
 /* 原来这里有 breathe / bounce 两个 keyframes，已随形变引擎一起删除。
    别再加回来：keyframes 里的 transform 会盖掉 #pet 上那条翻转变换，
    两者同时存在时角色会「翻不过来」或者整张图乱抖。动作一律走序列帧。 */
+
+

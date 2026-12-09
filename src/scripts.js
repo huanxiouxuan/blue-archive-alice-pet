@@ -84,7 +84,11 @@ function buildCommand(root, entry) {
   const base = root || process.cwd();
   const abs = path.resolve(base, entry.target);
   const rel = path.relative(base, abs);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { error: '脚本必须放在项目目录里' };
+  const outside = !rel || rel.startsWith('..') || path.isAbsolute(rel);
+  // 清单里登记的脚本必须在项目内；但「启动器」这条路允许跑脚本文件夹外的文件
+  // （老师明确要的：scripts/ 是启动器目录，可以启动别处的脚本）——
+  // 由 scriptgen.resolve 负责校验存在性与扩展名，这里只按 allowOutside 放行。
+  if (outside && entry.allowOutside !== true) return { error: '脚本必须放在项目目录里' };
   if (!fs.existsSync(abs)) return { error: `找不到脚本 ${entry.target}` };
 
   if (entry.kind === 'electron') {
@@ -119,6 +123,8 @@ function runEntry(root, entry, opts) {
   const o = opts || {};
   const b = buildCommand(root, entry);
   if (b.error) return Promise.resolve({ ok: false, reason: b.error });
+  // 额外环境变量：脚本自己需要（Python 的 UTF-8 输出）时由调用方传进来
+  const env = o.env ? Object.assign({}, process.env, o.env) : undefined;
 
   if (entry.background || o.background) {
     try {
@@ -126,7 +132,8 @@ function runEntry(root, entry, opts) {
         cwd: b.cwd || root,
         detached: true,
         stdio: 'ignore',
-        windowsHide: true
+        windowsHide: true,
+        env
       });
       child.on('error', (e) => o.dbg && o.dbg('SCRIPT-ERR', String(e && e.message)));
       child.unref();
@@ -140,7 +147,7 @@ function runEntry(root, entry, opts) {
     execFile(
       b.cmd,
       b.args,
-      { cwd: b.cwd || root, windowsHide: true, timeout: o.timeout || entry.timeout || 30000, maxBuffer: 1024 * 1024 },
+      { cwd: b.cwd || root, windowsHide: true, timeout: o.timeout || entry.timeout || 30000, maxBuffer: 1024 * 1024, env },
       (err, stdout, stderr) => {
         const out = (String(stdout || '') + (stderr ? (String(stdout || '') ? '\n' : '') + stderr : '')).trim();
         if (err && err.killed) return resolve({ ok: false, reason: `脚本超时（${Math.round((o.timeout || entry.timeout || 30000) / 1000)} 秒）`, out });

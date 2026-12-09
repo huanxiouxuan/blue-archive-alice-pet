@@ -12,6 +12,8 @@ const llm = require('./llm');
 const usage = require('./usage');
 const scriptMgr = require('./scripts');
 const procs = require('./procs');
+// 本机已安装程序的索引（"打开任意程序"靠它；后台扫，不阻塞启动）
+const programs = require('./programs');
 const { createCapabilities, normalizeApps, resolveExe } = require('./capabilities');
 
 const ROOT = path.join(__dirname, '..');
@@ -64,8 +66,8 @@ const DEFAULT_CONFIG = {
   search: {
     enabled: true
   },
-  levelUpSound: 'assets/sounds/level_up_norm.wav',
-  affectionUpSound: 'assets/sounds/love_up_norm.wav',
+  levelUpSound: 'assets/爱丽丝（女仆）/sounds/level_up_norm.wav',
+  affectionUpSound: 'assets/爱丽丝（女仆）/sounds/love_up_norm.wav',
   lines: ['老师！勇者能量满盈！']
 };
 
@@ -259,6 +261,15 @@ function createWindow() {
       nodeIntegration: false,
       backgroundThrottling: false
     }
+  });
+
+  // scale = 内容缩放（zoomFactor）：页面 CSS 视口恒等于 cfg.window.width，
+  // 窗口物理尺寸随 scale 放大。之前 scale 只乘窗口尺寸、内容不动，
+  // 窗口里全是大片透明空白 —— 侧边待机时聊天框离角色老远、
+  // 角色离屏幕边很远就误触发贴边（2026-12-06）。
+  win.webContents.setZoomFactor(scale);
+  win.webContents.once('did-finish-load', () => {
+    try { win.webContents.setZoomFactor(scale); } catch (e) {}
   });
 
   alwaysOnTopOn = !!cfg.alwaysOnTop;
@@ -1151,6 +1162,10 @@ function sizeMenuTemplate(cfg) {
       if (win) {
         const w = Math.round(c.window.width * s);
         const h = Math.round(c.window.height * s);
+        // 大小 = 内容缩放：zoom 一并切过去，CSS 视口保持 cfg.window.width 不变；
+        // pad 基准也按新 zoom 重算，否则下一次气泡位移量会错
+        try { win.webContents.setZoomFactor(s); } catch (e) {}
+        lastBubblePad = Math.round(64 * s);
         const [x, y] = win.getPosition();
         const nx = x + (winSize.width - w);
         const ny = y + (winSize.height - h);
@@ -1204,6 +1219,22 @@ function settingsMenuTemplate(cfg) {
       ]
     },
     { type: 'separator' },
+    {
+      // 装了新程序不用等 24 小时缓存过期：点一下当场重扫（约 5 秒，扫完弹提示）
+      label: '重新扫描已安装程序',
+      click: () => {
+        const st = programs.stats();
+        notify('done', st.ready ? `正在重新扫描程序（现在有 ${st.count} 个）…` : '正在扫描已安装程序…', '', null, true);
+        programs
+          .refresh()
+          .then((r) => {
+            if (r && r.ok) notify('done', `扫描完成，共 ${r.count} 个可启动程序。`, '', null, true);
+            else notify('done', `扫描失败：${(r && r.reason) || '未知原因'}`, '', null, true);
+            rebuildTrayMenu();
+          })
+          .catch((e) => notify('done', `扫描失败：${String((e && e.message) || e)}`, '', null, true));
+      }
+    },
     { label: '打开配置文件', click: () => shell.openPath(CONFIG_PATH) }
   ];
 }
@@ -1365,6 +1396,19 @@ function buildChatCtx() {
     runAction: (action) => capabilities.run(action),
     // 模型"关程序"前要先知道有什么在跑：这里给它一份进程表（带标题，才认得出游戏）
     listProcesses: () => procs.listProcesses(false),
+    // 模型"开程序"前要先知道这机器上有什么：name → 已安装程序索引
+    findProgram: (name, limit) => programs.find(name, limit),
+    // ★ 模型给 exe 路径时的唯一把关：必须是这台电脑上真实登记过的程序
+    programKnown: (p) => programs.hasPath(p),
+    listPrograms: async (kw, limit) => {
+      const n = Math.min(Math.max(Number(limit) || 20, 1), 50);
+      const r = await programs.ensure({ root: ROOT });
+      if (!r || r.ok === false) return { ok: false, reason: (r && r.reason) || '程序清单扫不出来' };
+      const pick = (e) => ({ name: e.name, kind: e.kind, target: e.kind === 'lnk' ? e.target : (e.target || e.exe), exe: e.exe || '' });
+      const count = programs.stats().count;
+      const hits = kw ? programs.find(kw, 50) : programs.all().slice().sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+      return { ok: true, count, total: hits.length, list: hits.slice(0, n).map(pick) };
+    },
     root: ROOT,
     // 预设里的 script 类型：按 id 去 registry 里查，和对话框走同一个执行器
     runScript: async (id) => {
@@ -1548,7 +1592,8 @@ function scriptMenuTemplate() {
     ...items,
     { type: 'separator' },
     {
-      label: '允许对话框跑任意脚本',
+      // 一个开关管两件事：写脚本（脚本/生成/）和跑脚本。分成两个开关只会让人忘了改哪一个
+      label: '允许对话里写脚本和跑脚本',
       type: 'checkbox',
       checked: !!(cfg.chat && cfg.chat.allowScripts),
       click: (item) => {
@@ -1558,9 +1603,19 @@ function scriptMenuTemplate() {
       }
     },
     { type: 'separator' },
-    { label: '打开脚本文件夹', click: () => shell.openPath(path.join(ROOT, 'scripts')) },
+    { label: '打开启动器目录（scripts）', click: () => shell.openPath(path.join(ROOT, 'scripts')) },
+    { label: '打开脚本本体目录（脚本/生成）', click: () => openGenScripts() },
     { label: '打开脚本清单', click: () => shell.openPath(scriptMgr.registryPath(ROOT)) }
   ];
+}
+
+/* 爱丽丝生成的脚本都在这里：目录不存在就先建出来，别让"打开文件夹"点了没反应 */
+function openGenScripts() {
+  const dir = path.join(ROOT, '脚本', '生成');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (e) {}
+  shell.openPath(dir);
 }
 
 function toggleVisible() {
@@ -1635,6 +1690,12 @@ function resolvePeek() {
 
 let animCache = null;
 function scanAnims() {
+  // 2026-12-06 用户要求：不再需要「点击播放动作」「完成任务播放动作」这套序列帧，
+  // 把动作帧的加载入口整体掐掉。直接返回空表后，Frames 扫描不到任何动作，
+  // 所有 Frames.play() 都失败→静默不播（不是删文件，素材还在 assets/anim 里）。
+  // 想恢复：把 ANIMS_DISABLED 改成 false 即可。
+  const ANIMS_DISABLED = true;
+  if (ANIMS_DISABLED) return {};
   if (animCache) return animCache;
   const base = path.join(ASSETS_DIR, 'anim');
   const out = {};
@@ -2420,7 +2481,9 @@ let chatShift = 0; // 因底部越界被顶上去的量，收起时归还
 let lastBubblePad = 64; // 与 style.css 里 #stage 的 padding-top 初始值一致
 ipcMain.on('pet:resize-window', (e, h, pad) => {
   if (!win || win.isDestroyed()) return;
-  const next = Math.max(80, Math.min(1200, Math.round(Number(h) || 0)));
+  // 渲染层报上来的是 CSS 像素；开了 zoomFactor（scale≠1）后要换算成窗口 DIP
+  const z = win.webContents.getZoomFactor() || 1;
+  const next = Math.max(80, Math.min(Math.round(1200 * z), Math.round((Number(h) || 0) * z)));
   if (!next) return;
   // 防抖：300ms 内不重复改，避免测量抖动让窗口反复涨
   if (Date.now() - lastChatResizeAt < 300) return;
@@ -2430,7 +2493,7 @@ ipcMain.on('pet:resize-window', (e, h, pad) => {
   winSize = { width: winSize.width, height: next };
 
   // 气泡占的空间变了多少，窗口就反向位移多少，保证角色屏幕位置不动
-  const nextPad = Number(pad) > 0 ? Math.min(260, Math.round(Number(pad))) : lastBubblePad;
+  const nextPad = Number(pad) > 0 ? Math.min(Math.round(260 * z), Math.round(Number(pad) * z)) : lastBubblePad;
   const deltaPad = nextPad - lastBubblePad;
   lastBubblePad = nextPad;
 
@@ -2476,6 +2539,14 @@ if (!gotLock) {
   app.whenReady().then(() => {
     const cfg = loadConfig();
     lifeLog('START', `pid=${process.pid} electron=${process.versions.electron}`);
+    // 本机程序索引：先挂上盘里的缓存（没有就稍后后台扫，别堵住启动）
+    programs.init(ROOT);
+    setTimeout(() => {
+      programs
+        .ensure({ root: ROOT })
+        .then((r) => dbg('PROGRAMS', JSON.stringify(r).slice(0, 160)))
+        .catch((e) => dbg('PROGRAMS-ERR', String((e && e.message) || e)));
+    }, 4000);
     // 配置与系统里的实际状态对齐（配置为唯一事实来源）
     if (typeof cfg.autoStart === 'boolean' && cfg.autoStart !== isAutoStart()) {
       applyAutoStart(cfg.autoStart);

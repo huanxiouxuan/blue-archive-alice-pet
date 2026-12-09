@@ -145,6 +145,9 @@ function resolveTargets(procs, query, opts) {
     const n = stripExe(p.name);
     if (protectPids.has(p.pid) || SELF.has(n)) return '这是爱丽丝自己，关掉就没人能帮你确认了';
     if (CORE.has(n)) return '系统核心进程，关掉 Windows 会直接瘫痪或蓝屏';
+    // 商店应用（UWP）的窗口标题挂在宿主上，按标题关会把所有商店应用一起关掉。
+    // 真正的应用进程（CalculatorApp.exe 这种）没有被拒绝，说它的进程名就能关。
+    if (n === 'applicationframehost') return '商店应用的窗口宿主，按标题关会连带关掉别的商店应用（说进程名才准，例如 CalculatorApp）';
     if (SHELL.has(n)) return '桌面环境进程，关掉图标/输入法会全部消失';
     return '';
   };
