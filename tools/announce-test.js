@@ -14,9 +14,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const fileUrl = (rel) => 'file:///' + path.join(ROOT, rel).replace(/\\/g, '/');
 const DONE = [
-  { text: '老师，任务完成啦！', soundUrl: fileUrl('assets/sounds/done_ja_01.wav'), soundFile: '', volume: 0.5 },
-  { text: '完成了，请验收～', soundUrl: fileUrl('assets/sounds/done_ja_02.wav'), soundFile: '', volume: 0.5 },
-  { text: '报告，作业已经交上去了！', soundUrl: fileUrl('assets/sounds/done_ja_03.wav'), soundFile: '', volume: 0.5 }
+  { text: '老师，任务完成啦！', soundUrl: fileUrl('assets/爱丽丝（女仆）/sounds/done_ja_01.wav'), soundFile: '', volume: 0.5 },
+  { text: '完成了，请验收～', soundUrl: fileUrl('assets/爱丽丝（女仆）/sounds/done_ja_02.wav'), soundFile: '', volume: 0.5 },
+  { text: '报告，作业已经交上去了！', soundUrl: fileUrl('assets/爱丽丝（女仆）/sounds/done_ja_03.wav'), soundFile: '', volume: 0.5 }
 ];
 
 ipcMain.handle('pet:init', () => ({
